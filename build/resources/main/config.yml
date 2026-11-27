@@ -1,0 +1,46 @@
+settings:
+  debug: false
+  timezone: "Asia/Manila"
+
+storage:
+  type: SQLITE
+  sqlite:
+    filename: "database.db"
+  mysql:
+    host: "127.0.0.1"
+    port: 3306
+    database: "walson_altdetector"
+    username: "root"
+    password: ""
+    use-ssl: false
+
+tracking:
+  usernames: true
+  ip-addresses: true
+  login-history: true
+  retain-data-indefinitely: true
+
+geolocation:
+  enabled: true
+  provider: "IPWHOIS"
+  cache-results: true
+  cache-duration-hours: 168
+  lookup-timeout-seconds: 5
+  detect:
+    vpn: true
+    proxy: true
+    hosting: true
+
+notifications:
+  enabled: true
+  permission: "walsonalt.notify"
+  events:
+    new-username: true
+    new-ip: true
+    shared-ip: true
+    vpn-detected: true
+    proxy-detected: true
+
+privacy:
+  mask-ips-in-notifications: false
+  mask-ips-in-commands: false

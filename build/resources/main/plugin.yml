@@ -1,0 +1,36 @@
+name: WalsonAltDetector
+version: '1.0'
+main: walson.one.walsonAltDetector.WalsonAltDetector
+api-version: '26.1'
+load: POSTWORLD
+author: Walson
+description: Username and IP tracking with alt detection.
+
+libraries:
+  - org.xerial:sqlite-jdbc:3.54.1.0
+  - com.mysql:mysql-connector-j:26.10.0
+
+commands:
+  walsonalt:
+    description: Main WalsonAltDetector command.
+    usage: /walsonalt <help|info|reload>
+    aliases: [walonalt]
+  alt:
+    description: Alt detection and player scanning.
+    usage: /alt <check|scan> <username>
+
+permissions:
+  walsonalt.admin:
+    default: op
+  walsonalt.help:
+    default: true
+  walsonalt.info:
+    default: op
+  walsonalt.reload:
+    default: op
+  walsonalt.check:
+    default: op
+  walsonalt.scan:
+    default: op
+  walsonalt.notify:
+    default: op

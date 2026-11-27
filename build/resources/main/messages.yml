@@ -1,0 +1,80 @@
+prefix: "&8[&dWalsonAltDetector&8] &r"
+
+general:
+  no-permission: "%prefix%&cYou don't have permission to use this command."
+  player-not-found: "%prefix%&cUsername &e%player% &cwas not found in the database."
+  invalid-usage: "%prefix%&cUsage: %usage%"
+  unknown-command: "%prefix%&cUnknown command. Use &e/walsonalt help"
+  database-error: "%prefix%&cA database error occurred. Check the console."
+
+reload:
+  success: "%prefix%&aConfiguration and messages successfully reloaded."
+  storage-restart-required: "%prefix%&eConfiguration and messages reloaded. Storage type changes require a server restart."
+
+help:
+  header: "&8&m----------&r &dWalsonAltDetector &8&m----------"
+  footer: "&8&m----------------------------------------"
+  commands:
+    - "&d/walsonalt help &8- &7Displays plugin commands"
+    - "&d/walsonalt info &8- &7Displays plugin information"
+    - "&d/walsonalt reload &8- &7Reloads plugin configuration"
+    - "&d/alt check <username> &8- &7Checks shared IP addresses"
+    - "&d/alt scan <username> &8- &7Scans a complete player profile"
+
+info:
+  header: "&8&m----------&r &dPlugin Information &8&m----------"
+  name: "&7Plugin: &d%plugin%"
+  version: "&7Version: &f%version%"
+  database: "&7Database: &f%database%"
+  status: "&7Database Status: %database_status%"
+  tracking: "&7Username Tracking: %username_tracking%"
+  ip-tracking: "&7IP Tracking: %ip_tracking%"
+  history: "&7Login History: %login_tracking%"
+  footer: "&8&m----------------------------------------"
+  online: "&aConnected"
+  offline: "&cDisconnected"
+  enabled: "&aEnabled"
+  disabled: "&cDisabled"
+
+alt-check:
+  header: "&8&m----------&r &dAlt Check &8&m----------"
+  target: "&7Target username: &f%player%"
+  total: "&7Associated usernames: &f%total%"
+  direct: "&7Direct IP matches: &f%direct%"
+  username: "&d%username%"
+  shared-ip: "&8  IP: &f%ip%"
+  no-results: "&aNo other usernames sharing an IP were found."
+  footer: "&8&m----------------------------------------"
+
+alt-scan:
+  header: "&8&m----------&r &dPlayer Scan &8&m----------"
+  target: "&7Username: &f%player%"
+  total-logins: "&7Total logins: &f%logins%"
+  unique-ips: "&7Unique IP addresses: &f%ips%"
+  associated: "&7Associated usernames: &f%associated%"
+  first-join: "&7First seen: &f%first_seen%"
+  last-join: "&7Last seen: &f%last_seen%"
+  ip-header: "&dIP Address History:"
+  ip-address: "&8- &f%ip%"
+  country: "&7  Country: &f%country%"
+  region: "&7  Region: &f%region%"
+  city: "&7  City: &f%city%"
+  isp: "&7  ISP: &f%isp%"
+  organization: "&7  Organization: &f%organization%"
+  asn: "&7  ASN: &f%asn%"
+  vpn: "&7  VPN: %vpn%"
+  proxy: "&7  Proxy: %proxy%"
+  hosting: "&7  Hosting: %hosting%"
+  first-used: "&7  First used: &f%first_used%"
+  last-used: "&7  Last used: &f%last_used%"
+  login-count: "&7  Login count: &f%login_count%"
+  associated-header: "&dAssociated usernames:"
+  associated-player: "&8- &f%username%"
+  no-associated: "&7No associated usernames found."
+  no-history: "&7No IP history found."
+  footer: "&8&m----------------------------------------"
+
+status:
+  yes: "&aYes"
+  no: "&cNo"
+  unknown: "&7Unknown"

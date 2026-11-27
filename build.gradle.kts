@@ -1,0 +1,45 @@
+
+plugins {
+    id("java-library")
+    id("xyz.jpenilla.run-paper") version "3.1.0"
+}
+
+group = "walson.one"
+version = "1.0"
+
+repositories {
+    mavenCentral()
+
+    maven {
+        name = "papermc"
+        url = uri("https://repo.papermc.io/repository/maven-public/")
+    }
+}
+
+dependencies {
+    compileOnly("io.papermc.paper:paper-api:26.1.2.build.+")
+}
+
+java {
+    toolchain.languageVersion.set(JavaLanguageVersion.of(25))
+}
+
+tasks {
+    runServer {
+        minecraftVersion("26.1.2")
+        jvmArgs("-Xms2G", "-Xmx2G")
+    }
+
+    processResources {
+        val props = mapOf("version" to project.version)
+
+        filesMatching("plugin.yml") {
+            expand(props)
+        }
+    }
+
+    compileJava {
+        options.encoding = "UTF-8"
+        options.release = 25
+    }
+}
