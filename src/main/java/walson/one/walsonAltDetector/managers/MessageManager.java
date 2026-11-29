@@ -3,6 +3,10 @@ package walson.one.walsonAltDetector.managers;
 import org.bukkit.ChatColor;
 import org.bukkit.command.CommandSender;
 import org.bukkit.configuration.file.YamlConfiguration;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import org.bukkit.plugin.java.JavaPlugin;
 
 import java.io.File;
@@ -22,6 +26,21 @@ public final class MessageManager {
         file = new File(plugin.getDataFolder(), "messages.yml");
         if (!file.exists()) plugin.saveResource("messages.yml", false);
         messages = YamlConfiguration.loadConfiguration(file);
+
+        // Add new default message paths to existing files without overwriting
+        // any messages that the server owner has already customized.
+        try (InputStream input = plugin.getResource("messages.yml")) {
+            if (input != null) {
+                YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
+                        new InputStreamReader(input, StandardCharsets.UTF_8));
+                messages.setDefaults(defaults);
+                messages.options().copyDefaults(true);
+                messages.save(file);
+            }
+        } catch (IOException exception) {
+            plugin.getLogger().warning("Could not update messages.yml defaults: "
+                    + exception.getMessage());
+        }
     }
 
     public String get(String path) {

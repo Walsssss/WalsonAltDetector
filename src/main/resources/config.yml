@@ -22,10 +22,30 @@ tracking:
 
 geolocation:
   enabled: true
-  provider: "IPWHOIS"
+  provider: "IPWHO"
   cache-results: true
   cache-duration-hours: 168
   lookup-timeout-seconds: 5
+
+  # IPWhoIS (ipwho.is) endpoint. Keep {ip} in the URL.
+  # Set settings.debug: true temporarily to log lookup attempts and successful fields.
+  # The free endpoint provides country, region, city, ISP and ASN.
+  # VPN/proxy/Tor/hosting fields require a plan that includes Security Data.
+  # On an eligible plan, append ?security=1 to this endpoint.
+  ipwhois:
+    endpoint: "https://ipwho.is/{ip}"
+
+  # Alternative: IPWho (api.ipwho.org). Requires a free API key.
+  # IPWho documents VPN and Tor flags on its free plan, but not a proxy flag.
+  ipwho:
+    endpoint: "https://api.ipwho.org/ip/{ip}"
+
+  # Used by IPWho. Leave blank when using the free ipwho.is endpoint.
+  # Never put secrets in public configuration repositories.
+  api-key: ""
+  api-key-header: "Authorization"
+  api-key-prefix: "Bearer "
+
   detect:
     vpn: true
     proxy: true
@@ -33,6 +53,8 @@ geolocation:
 
 notifications:
   enabled: true
+  join-alerts:
+    enabled: true # Notify staff on every join when an alt or VPN is detected
   permission: "walsonalt.notify"
   events:
     new-username: true
@@ -40,6 +62,7 @@ notifications:
     shared-ip: true
     vpn-detected: true
     proxy-detected: true
+    hosting-detected: true
 
 privacy:
   mask-ips-in-notifications: false

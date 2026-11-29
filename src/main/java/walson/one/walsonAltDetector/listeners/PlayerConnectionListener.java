@@ -29,4 +29,3 @@ public final class PlayerConnectionListener implements Listener {
         plugin.trackLogin(player.getName(), address.getHostAddress());
     }
 }
-s

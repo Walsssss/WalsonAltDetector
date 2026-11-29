@@ -1,23 +1,16 @@
-
 plugins {
     id("java-library")
     id("xyz.jpenilla.run-paper") version "3.1.0"
 }
 
-group = "walson.one"
-version = "1.0"
-
 repositories {
     mavenCentral()
-
-    maven {
-        name = "papermc"
-        url = uri("https://repo.papermc.io/repository/maven-public/")
-    }
+    maven("https://repo.papermc.io/repository/maven-public/")
 }
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.+")
+    compileOnly("com.google.code.gson:gson:2.15.0")
 }
 
 java {
@@ -32,7 +25,6 @@ tasks {
 
     processResources {
         val props = mapOf("version" to project.version)
-
         filesMatching("plugin.yml") {
             expand(props)
         }

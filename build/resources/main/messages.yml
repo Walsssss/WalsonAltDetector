@@ -3,6 +3,7 @@ prefix: "&8[&dWalsonAltDetector&8] &r"
 general:
   no-permission: "%prefix%&cYou don't have permission to use this command."
   player-not-found: "%prefix%&cUsername &e%player% &cwas not found in the database."
+  players-only: "%prefix%&cOnly players can use this command."
   invalid-usage: "%prefix%&cUsage: %usage%"
   unknown-command: "%prefix%&cUnknown command. Use &e/walsonalt help"
   database-error: "%prefix%&cA database error occurred. Check the console."
@@ -20,6 +21,8 @@ help:
     - "&d/walsonalt reload &8- &7Reloads plugin configuration"
     - "&d/alt check <username> &8- &7Checks shared IP addresses"
     - "&d/alt scan <username> &8- &7Scans a complete player profile"
+    - "&d/alt satellite <username> &8- &7Displays detailed IP geolocation"
+    - "&d/alt notify &8- &7Toggles your staff notifications"
 
 info:
   header: "&8&m----------&r &dPlugin Information &8&m----------"
@@ -36,17 +39,29 @@ info:
   enabled: "&aEnabled"
   disabled: "&cDisabled"
 
+alt-restricted:
+  target-restricted: "%prefix%&cYou cannot run this command on &e%player%&c. This player is restricted."
+  offline-check-unavailable: "%prefix%&cCould not verify this offline player's restrictions. Install/enable LuckPerms to check offline player permissions."
+
 alt-check:
   header: "&8&m----------&r &dAlt Check &8&m----------"
   target: "&7Target username: &f%player%"
   total: "&7Associated usernames: &f%total%"
-  direct: "&7Direct IP matches: &f%direct%"
-  username: "&d%username%"
-  shared-ip: "&8  IP: &f%ip%"
+  ip-header: "&dRecorded IP history (&f%total_ips%&d):"
+  ip-entry: "&8- &f%ip% &7(%when%)"
+  no-ips: "&7No recorded IP addresses found."
+  associated-header: "&dAccounts sharing an IP:"
+  username: "&8- &f%username%"
   no-results: "&aNo other usernames sharing an IP were found."
   footer: "&8&m----------------------------------------"
 
+alt-pages:
+  indicator: "&8&m----------&r &7Page &f%page%&7/&f%pages% &8&m----------"
+  invalid-page: "%prefix%&cThat page does not exist. Showing the last page (&e%page%&c)."
+  console-next: "%prefix%&7Next page: &f%command%"
+
 alt-scan:
+  lookup-pending: "&e[WAD] Checking missing or expired IP geolocation records. Please wait..."
   header: "&8&m----------&r &dPlayer Scan &8&m----------"
   target: "&7Username: &f%player%"
   total-logins: "&7Total logins: &f%logins%"
@@ -57,14 +72,18 @@ alt-scan:
   ip-header: "&dIP Address History:"
   ip-address: "&8- &f%ip%"
   country: "&7  Country: &f%country%"
+  country-code: "&7  Country code: &f%country_code%"
   region: "&7  Region: &f%region%"
   city: "&7  City: &f%city%"
   isp: "&7  ISP: &f%isp%"
   organization: "&7  Organization: &f%organization%"
   asn: "&7  ASN: &f%asn%"
+  timezone: "&7  Timezone: &f%timezone%"
+  coordinates: "&7  Approx. coordinates: &f%coordinates%"
   vpn: "&7  VPN: %vpn%"
   proxy: "&7  Proxy: %proxy%"
   hosting: "&7  Hosting: %hosting%"
+  tor: "&7  Tor: %tor%"
   first-used: "&7  First used: &f%first_used%"
   last-used: "&7  Last used: &f%last_used%"
   login-count: "&7  Login count: &f%login_count%"
@@ -74,7 +93,29 @@ alt-scan:
   no-history: "&7No IP history found."
   footer: "&8&m----------------------------------------"
 
+notifications:
+  toggle-enabled: "%prefix%&aStaff notifications are now ON."
+  toggle-disabled: "%prefix%&cStaff notifications are now OFF."
+  new-username: "&a[WAD] &fNew username detected: &e%username% &7(IP: &f%ip%&7)"
+  new-ip: "&a[WAD] &fNew IP detected for &e%username% &7(IP: &f%ip%&7)"
+  shared-ip: "&c[WAD] &fShared IP detected: &e%usernames% &7(IP: &f%ip%&7)"
+  vpn-detected: "&c[WAD] &fVPN indicator detected for IP &e%ip% &7(%country% / %isp%)"
+  proxy-detected: "&c[WAD] &fProxy/Tor indicator detected for IP &e%ip% &7(%country% / %isp%)"
+  hosting-detected: "&e[WAD] &fHosting/datacenter indicator detected for IP &e%ip% &7(%country% / %organization%)"
+
 status:
   yes: "&aYes"
   no: "&cNo"
   unknown: "&7Unknown"
+alt-satellite:
+  header: "&8&m----------&r &dSatellite IP Report &8&m----------"
+  target: "&7Target: &f%target%"
+  ip: "&dIP Address: &f%ip%"
+  country: "&7  Country: &f%country%"
+  region: "&7  Region: &f%region%"
+  city: "&7  City: &f%city%"
+  isp: "&7  ISP: &f%isp%"
+  asn: "&7  ASN: &f%asn%"
+  coordinates: "&7  Approx. coordinates: &f%coordinates%"
+  no-history: "&cNo tracked IP history was found for this target."
+  footer: "&8&m----------------------------------------"

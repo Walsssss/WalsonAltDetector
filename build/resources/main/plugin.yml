@@ -5,10 +5,12 @@ api-version: '26.1'
 load: POSTWORLD
 author: Walson
 description: Username and IP tracking with alt detection.
+softdepend: [LuckPerms]
 
 libraries:
   - org.xerial:sqlite-jdbc:3.54.1.0
   - com.mysql:mysql-connector-j:26.10.0
+  - com.google.code.gson:gson:2.15.0
 
 commands:
   walsonalt:
@@ -17,7 +19,7 @@ commands:
     aliases: [walonalt]
   alt:
     description: Alt detection and player scanning.
-    usage: /alt <check|scan> <username>
+    usage: /alt <check|scan|satellite|notify> <username> [page]
 
 permissions:
   walsonalt.admin:
@@ -34,3 +36,16 @@ permissions:
     default: op
   walsonalt.notify:
     default: op
+  walsonalt.notify.toggle:
+    default: op
+  walsonalt.satellite:
+    default: op
+  walsonalt.check.restricted:
+    description: Prevents staff from checking this player's alternate accounts.
+    default: false
+  walsonalt.scan.restricted:
+    description: Prevents staff from scanning this player's profile.
+    default: false
+  walsonalt.satelite.restricted:
+    description: Prevents staff from viewing this player's satellite IP report.
+    default: false

@@ -1,6 +1,7 @@
 package walson.one.walsonAltDetector.storage;
 
 import walson.one.walsonAltDetector.models.AltMatch;
+import walson.one.walsonAltDetector.models.GeoLocation;
 import walson.one.walsonAltDetector.models.IPRecord;
 import walson.one.walsonAltDetector.models.LoginResult;
 import walson.one.walsonAltDetector.models.PlayerProfile;
@@ -118,6 +119,13 @@ public final class JdbcStorage {
                     """);
             }
         }
+        // Migrate databases created by earlier plugin builds without deleting history.
+        ensureColumn("ip_addresses", "country_code", "VARCHAR(8)");
+        ensureColumn("ip_addresses", "timezone", "VARCHAR(100)");
+        ensureColumn("ip_addresses", "latitude", "DOUBLE");
+        ensureColumn("ip_addresses", "longitude", "DOUBLE");
+        ensureColumn("ip_addresses", "is_tor", "BOOLEAN");
+
         if (sqlite) {
             try (Statement statement = connection.createStatement()) {
                 statement.execute("CREATE INDEX IF NOT EXISTS idx_login_username ON login_history(username_key)");
@@ -128,6 +136,37 @@ public final class JdbcStorage {
             ensureMySqlIndex("login_history", "idx_login_username", "username_key");
             ensureMySqlIndex("login_history", "idx_login_ip", "ip_address");
             ensureMySqlIndex("player_ips", "idx_player_ips_ip", "ip_address");
+        }
+    }
+
+
+    private void ensureColumn(String table, String column, String definition) throws SQLException {
+        boolean exists = false;
+        if (sqlite) {
+            try (Statement statement = connection.createStatement();
+                 ResultSet result = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
+                while (result.next()) {
+                    if (column.equalsIgnoreCase(result.getString("name"))) {
+                        exists = true;
+                        break;
+                    }
+                }
+            }
+        } else {
+            DatabaseMetaData metadata = connection.getMetaData();
+            try (ResultSet result = metadata.getColumns(connection.getCatalog(), null, table, null)) {
+                while (result.next()) {
+                    if (column.equalsIgnoreCase(result.getString("COLUMN_NAME"))) {
+                        exists = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if (!exists) {
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
+            }
         }
     }
 
@@ -258,6 +297,69 @@ public final class JdbcStorage {
         return usernames;
     }
 
+    /** Checks whether a cached geolocation is missing or older than the configured TTL. */
+    public synchronized boolean shouldLookupGeo(String ipAddress, long cacheDurationMillis) throws SQLException {
+        String sql = "SELECT geo_updated, country FROM ip_addresses WHERE ip_address = ?";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, ipAddress);
+            try (ResultSet result = statement.executeQuery()) {
+                if (!result.next()) return false;
+
+                // Do not let an incomplete/failed provider response become a valid cache entry.
+                String country = result.getString("country");
+                if (country == null || country.isBlank() || "Unknown".equalsIgnoreCase(country)) {
+                    return true;
+                }
+
+                long updated = result.getLong("geo_updated");
+                if (result.wasNull() || updated <= 0) return true;
+                return System.currentTimeMillis() - updated >= cacheDurationMillis;
+            }
+        }
+    }
+
+    /** Persists a successful provider response. A null signal remains SQL NULL (unknown). */
+    public synchronized void updateGeoLocation(GeoLocation geo) throws SQLException {
+        String sql = """
+            UPDATE ip_addresses SET country = ?, country_code = ?, region = ?, city = ?,
+                isp = ?, organization = ?, asn = ?, timezone = ?, latitude = ?, longitude = ?,
+                is_vpn = ?, is_proxy = ?, is_hosting = ?, is_tor = ?, geo_updated = ?
+            WHERE ip_address = ?
+            """;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, geo.country());
+            statement.setString(2, geo.countryCode());
+            statement.setString(3, geo.region());
+            statement.setString(4, geo.city());
+            statement.setString(5, geo.isp());
+            statement.setString(6, geo.organization());
+            statement.setString(7, geo.asn());
+            statement.setString(8, geo.timezone());
+            if (geo.latitude() == null) statement.setNull(9, java.sql.Types.DOUBLE);
+            else statement.setDouble(9, geo.latitude());
+            if (geo.longitude() == null) statement.setNull(10, java.sql.Types.DOUBLE);
+            else statement.setDouble(10, geo.longitude());
+            setNullableBoolean(statement, 11, geo.vpn());
+            setNullableBoolean(statement, 12, geo.proxy());
+            setNullableBoolean(statement, 13, geo.hosting());
+            setNullableBoolean(statement, 14, geo.tor());
+            statement.setLong(15, geo.fetchedAt());
+            statement.setString(16, geo.ipAddress());
+            statement.executeUpdate();
+        }
+    }
+
+    private void setNullableBoolean(PreparedStatement statement, int index, Boolean value)
+            throws SQLException {
+        if (value == null) statement.setNull(index, java.sql.Types.BOOLEAN);
+        else statement.setBoolean(index, value);
+    }
+
+    private Double nullableDouble(ResultSet result, String column) throws SQLException {
+        double value = result.getDouble(column);
+        return result.wasNull() ? null : value;
+    }
+
     public synchronized PlayerProfile getPlayerProfile(String username) throws SQLException {
         String key = username.toLowerCase(Locale.ROOT);
         String sql = "SELECT username, first_seen, last_seen, total_logins FROM players WHERE username_key = ?";
@@ -277,8 +379,9 @@ public final class JdbcStorage {
         List<IPRecord> ips = new ArrayList<>();
         String ipSql = """
             SELECT pi.ip_address, pi.first_seen, pi.last_seen, pi.login_count,
-                   ia.country, ia.region, ia.city, ia.isp, ia.organization, ia.asn,
-                   ia.is_vpn, ia.is_proxy, ia.is_hosting
+                   ia.country, ia.country_code, ia.region, ia.city, ia.isp,
+                   ia.organization, ia.asn, ia.timezone, ia.latitude, ia.longitude,
+                   ia.is_vpn, ia.is_proxy, ia.is_hosting, ia.is_tor
             FROM player_ips pi LEFT JOIN ip_addresses ia ON ia.ip_address = pi.ip_address
             WHERE pi.username_key = ? ORDER BY pi.last_seen DESC
             """;
@@ -290,14 +393,19 @@ public final class JdbcStorage {
                             result.getString("ip_address"), result.getLong("first_seen"),
                             result.getLong("last_seen"), result.getLong("login_count"),
                             valueOrUnknown(result.getString("country")),
+                            valueOrUnknown(result.getString("country_code")),
                             valueOrUnknown(result.getString("region")),
                             valueOrUnknown(result.getString("city")),
                             valueOrUnknown(result.getString("isp")),
                             valueOrUnknown(result.getString("organization")),
                             valueOrUnknown(result.getString("asn")),
+                            valueOrUnknown(result.getString("timezone")),
+                            nullableDouble(result, "latitude"),
+                            nullableDouble(result, "longitude"),
                             nullableBoolean(result, "is_vpn"),
                             nullableBoolean(result, "is_proxy"),
-                            nullableBoolean(result, "is_hosting")
+                            nullableBoolean(result, "is_hosting"),
+                            nullableBoolean(result, "is_tor")
                     ));
                 }
             }
