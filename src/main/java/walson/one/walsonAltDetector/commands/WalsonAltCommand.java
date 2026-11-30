@@ -3,10 +3,13 @@ package walson.one.walsonAltDetector.commands;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
+import java.util.List;
+import java.util.Locale;
 import org.bukkit.plugin.java.JavaPlugin;
 import walson.one.walsonAltDetector.WalsonAltDetector;
 
-public final class WalsonAltCommand implements CommandExecutor {
+public final class WalsonAltCommand implements CommandExecutor, TabCompleter {
     private final WalsonAltDetector plugin;
 
     public WalsonAltCommand(WalsonAltDetector plugin) { this.plugin = plugin; }
@@ -59,6 +62,19 @@ public final class WalsonAltCommand implements CommandExecutor {
                 return true;
             }
         }
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (args.length == 1) {
+            return List.of("help", "info", "reload").stream()
+                    .filter(value -> value.startsWith(args[0].toLowerCase(Locale.ROOT)))
+                    .filter(value -> !value.equals("reload") || sender.hasPermission("walsonalt.reload"))
+                    .filter(value -> !value.equals("info") || sender.hasPermission("walsonalt.info"))
+                    .filter(value -> !value.equals("help") || sender.hasPermission("walsonalt.help"))
+                    .toList();
+        }
+        return List.of();
     }
 
     private String enabled(boolean enabled) {

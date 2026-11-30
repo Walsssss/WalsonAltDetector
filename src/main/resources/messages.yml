@@ -16,13 +16,19 @@ help:
   header: "&8&m----------&r &dWalsonAltDetector &8&m----------"
   footer: "&8&m----------------------------------------"
   commands:
-    - "&d/walsonalt help &8- &7Displays plugin commands"
-    - "&d/walsonalt info &8- &7Displays plugin information"
-    - "&d/walsonalt reload &8- &7Reloads plugin configuration"
-    - "&d/alt check <username> &8- &7Checks shared IP addresses"
-    - "&d/alt scan <username> &8- &7Scans a complete player profile"
-    - "&d/alt satellite <username> &8- &7Displays detailed IP geolocation"
-    - "&d/alt notify &8- &7Toggles your staff notifications"
+    - "&d/walsonalt help &8- &7Displays all plugin commands"
+    - "&d/walsonalt info &8- &7Displays plugin information and tracking status"
+    - "&d/walsonalt reload &8- &7Reloads plugin configuration and messages"
+    - "&d/alt check <username|ip> &8- &7Shows associated accounts and IP history"
+    - "&d/alt scan <username|ip> [page] &8- &7Displays the complete player/IP profile"
+    - "&d/alt satellite <username|ip> [page] &8- &7Displays detailed IP geolocation and security data"
+    - "&d/alt users <username|ip> &8- &7Lists associated usernames only"
+    - "&d/alt ips <username|ip> &8- &7Lists current and previously used IP addresses"
+    - "&d/alt removeuser <username> <associated username> &8- &7Unlinks two accounts in both directions without deleting IP or login history"
+    - "&d/alt removeip <username> <ip> &8- &7Unlinks one IP from one account without deleting global IP data or login history"
+    - "&d/alt notify &8- &7Toggles all personal staff notifications"
+    - "&d/alt notifycustom &8- &7Opens individual in-game notification preferences"
+    - "&d/alt putnote <username> <note> &8- &7Adds or updates a yellow investigation note shown in /alt users and /alt check"
 
 info:
   header: "&8&m----------&r &dPlugin Information &8&m----------"
@@ -48,7 +54,7 @@ alt-check:
   target: "&7Target username: &f%player%"
   total: "&7Associated usernames: &f%total%"
   ip-header: "&dRecorded IP history (&f%total_ips%&d):"
-  ip-entry: "&8- &f%ip% &7(%when%)"
+  ip-entry: "&8- &f%ip% &7(%when%) &8(&7%isp%&8)"
   no-ips: "&7No recorded IP addresses found."
   associated-header: "&dAccounts sharing an IP:"
   username: "&8- &f%username%"
@@ -81,8 +87,6 @@ alt-scan:
   timezone: "&7  Timezone: &f%timezone%"
   coordinates: "&7  Approx. coordinates: &f%coordinates%"
   vpn: "&7  VPN: %vpn%"
-  proxy: "&7  Proxy: %proxy%"
-  hosting: "&7  Hosting: %hosting%"
   tor: "&7  Tor: %tor%"
   first-used: "&7  First used: &f%first_used%"
   last-used: "&7  Last used: &f%last_used%"
@@ -100,12 +104,11 @@ notifications:
   new-ip: "&a[WAD] &fNew IP detected for &e%username% &7(IP: &f%ip%&7)"
   shared-ip: "&c[WAD] &fShared IP detected: &e%usernames% &7(IP: &f%ip%&7)"
   vpn-detected: "&c[WAD] &fVPN indicator detected for IP &e%ip% &7(%country% / %isp%)"
-  proxy-detected: "&c[WAD] &fProxy/Tor indicator detected for IP &e%ip% &7(%country% / %isp%)"
-  hosting-detected: "&e[WAD] &fHosting/datacenter indicator detected for IP &e%ip% &7(%country% / %organization%)"
+  tor-detected: "&c[WAD] &fTor indicator detected for IP &e%ip% &7(%country% / %isp%)"
 
 status:
-  yes: "&aYes"
-  no: "&cNo"
+  'yes': "&aYes"
+  'no': "&cNo"
   unknown: "&7Unknown"
 alt-satellite:
   header: "&8&m----------&r &dSatellite IP Report &8&m----------"
@@ -119,3 +122,7 @@ alt-satellite:
   coordinates: "&7  Approx. coordinates: &f%coordinates%"
   no-history: "&cNo tracked IP history was found for this target."
   footer: "&8&m----------------------------------------"
+
+# Player investigation notes
+alt-notes:
+  saved: "&aSaved note for &e%player%&a."

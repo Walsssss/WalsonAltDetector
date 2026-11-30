@@ -7,6 +7,7 @@ import org.bukkit.plugin.java.JavaPlugin;
 import walson.one.walsonAltDetector.commands.AltCommand;
 import walson.one.walsonAltDetector.commands.WalsonAltCommand;
 import walson.one.walsonAltDetector.listeners.PlayerConnectionListener;
+import walson.one.walsonAltDetector.listeners.NotificationPreferenceListener;
 import walson.one.walsonAltDetector.geolocation.GeoLocationManager;
 import walson.one.walsonAltDetector.models.GeoLocation;
 import walson.one.walsonAltDetector.managers.MessageManager;
@@ -35,6 +36,7 @@ public final class WalsonAltDetector extends JavaPlugin {
     private GeoLocationManager geoLocationManager;
     private File notificationPreferencesFile;
     private YamlConfiguration notificationPreferences;
+    private NotificationPreferenceListener notificationGui;
 
     @Override
     public void onEnable() {
@@ -68,9 +70,15 @@ public final class WalsonAltDetector extends JavaPlugin {
         }
         geoLocationManager = new GeoLocationManager(this);
 
-        getCommand("walsonalt").setExecutor(new WalsonAltCommand(this));
-        getCommand("alt").setExecutor(new AltCommand(this));
+        WalsonAltCommand mainCommand = new WalsonAltCommand(this);
+        AltCommand altCommand = new AltCommand(this);
+        getCommand("walsonalt").setExecutor(mainCommand);
+        getCommand("walsonalt").setTabCompleter(mainCommand);
+        getCommand("alt").setExecutor(altCommand);
+        getCommand("alt").setTabCompleter(altCommand);
         getServer().getPluginManager().registerEvents(new PlayerConnectionListener(this), this);
+        notificationGui = new NotificationPreferenceListener(this);
+        getServer().getPluginManager().registerEvents(notificationGui, this);
 
         getLogger().info("WalsonAltDetector enabled. Storage: " + activeStorageType);
     }
@@ -252,18 +260,12 @@ public final class WalsonAltDetector extends JavaPlugin {
             notifyStaffTemplate("notifications.vpn-detected",
                     "%ip%", ip, "%country%", geo.country(), "%isp%", geo.isp());
         }
-        if ((Boolean.TRUE.equals(geo.proxy()) || Boolean.TRUE.equals(geo.tor()))
-                && getConfig().getBoolean("geolocation.detect.proxy", true)
-                && getConfig().getBoolean("notifications.events.proxy-detected", true)) {
-            notifyStaffTemplate("notifications.proxy-detected",
+        if (Boolean.TRUE.equals(geo.tor())
+                && getConfig().getBoolean("geolocation.detect.tor", true)
+                && getConfig().getBoolean("notifications.events.tor-detected", true)
+                && getConfig().getBoolean("notifications.join-alerts.enabled", true)) {
+            notifyStaffTemplate("notifications.tor-detected",
                     "%ip%", ip, "%country%", geo.country(), "%isp%", geo.isp());
-        }
-        if (Boolean.TRUE.equals(geo.hosting())
-                && getConfig().getBoolean("geolocation.detect.hosting", true)
-                && getConfig().getBoolean("notifications.events.hosting-detected", true)) {
-            notifyStaffTemplate("notifications.hosting-detected",
-                    "%ip%", ip, "%country%", geo.country(),
-                    "%organization%", geo.organization());
         }
     }
 
@@ -289,9 +291,9 @@ public final class WalsonAltDetector extends JavaPlugin {
         String permission = getConfig().getString("notifications.permission", "walsonalt.notify");
         String message = messageManager.get(path, replacements);
         for (Player player : Bukkit.getOnlinePlayers()) {
-            if (player.hasPermission(permission) && isNotificationEnabled(player.getUniqueId())) {
-                player.sendMessage(message);
-            }
+            String eventKey = path.substring(path.lastIndexOf('.') + 1);
+            if (player.hasPermission(permission) && isNotificationEnabled(player.getUniqueId())
+                    && isNotificationEventEnabled(player.getUniqueId(), eventKey)) player.sendMessage(message);
         }
     }
 
@@ -308,6 +310,16 @@ public final class WalsonAltDetector extends JavaPlugin {
         }
         notificationPreferences = YamlConfiguration.loadConfiguration(notificationPreferencesFile);
     }
+
+    public boolean isNotificationEventEnabled(String event) { return getConfig().getBoolean("notifications.events." + event, true); }
+    public boolean isNotificationEventEnabled(UUID uuid, String event) { return notificationPreferences == null || notificationPreferences.getBoolean("players." + uuid + ".events." + event, true); }
+    public void toggleNotificationEvent(Player player, String event) {
+        UUID uuid=player.getUniqueId(); boolean enabled=!isNotificationEventEnabled(uuid,event);
+        notificationPreferences.set("players."+uuid+".events."+event,enabled);
+        try { notificationPreferences.save(notificationPreferencesFile); player.sendMessage(enabled?"§aEnabled "+event+" notifications.":"§cDisabled "+event+" notifications."); }
+        catch(IOException ex){getLogger().warning("Could not save notification preference: "+ex.getMessage());}
+    }
+    public void openNotificationPreferences(Player player) { if(notificationGui!=null) notificationGui.open(player); }
 
     public boolean isNotificationEnabled(UUID uuid) {
         return notificationPreferences == null

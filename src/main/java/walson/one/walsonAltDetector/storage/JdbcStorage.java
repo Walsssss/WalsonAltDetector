@@ -79,6 +79,21 @@ public final class JdbcStorage {
                     PRIMARY KEY (username_key, ip_address)
                 )
                 """);
+            statement.execute("""
+                CREATE TABLE IF NOT EXISTS alt_unlinks (
+                    username_a VARCHAR(16) NOT NULL,
+                    username_b VARCHAR(16) NOT NULL,
+                    created_at BIGINT NOT NULL,
+                    PRIMARY KEY (username_a, username_b)
+                )
+                """);
+            statement.execute("""
+                CREATE TABLE IF NOT EXISTS player_notes (
+                    username_key VARCHAR(16) PRIMARY KEY,
+                    note VARCHAR(500) NOT NULL,
+                    updated_at BIGINT NOT NULL
+                )
+                """);
             if (sqlite) {
                 statement.execute("""
                     CREATE TABLE IF NOT EXISTS login_history (
@@ -194,10 +209,12 @@ public final class JdbcStorage {
             upsertIp(ipAddress, timestamp);
             upsertPlayerIp(key, ipAddress, timestamp);
             insertLoginHistory(key, username, ipAddress, timestamp);
+            int reactivatedLinks = clearUnlinksForSharedIp(key, ipAddress);
             List<String> associated = getAssociatedUsernames(ipAddress);
             if (newUsername) insertDetectionLog("NEW_USERNAME", key, ipAddress, timestamp);
             if (newIp) insertDetectionLog("NEW_IP", key, ipAddress, timestamp);
-            if (newIp && associated.size() > 1) insertDetectionLog("SHARED_IP", key, ipAddress, timestamp);
+            if ((newIp || reactivatedLinks > 0) && associated.size() > 1)
+                insertDetectionLog("SHARED_IP", key, ipAddress, timestamp);
             connection.commit();
             return new LoginResult(username, ipAddress, newUsername, newIp, associated, timestamp);
         } catch (SQLException exception) {
@@ -414,6 +431,33 @@ public final class JdbcStorage {
                 ips, getAssociatedUsernamesForPlayer(key));
     }
 
+    public synchronized void setPlayerNote(String username, String note) throws SQLException {
+        String key = username.toLowerCase(Locale.ROOT);
+        if (!exists("SELECT 1 FROM players WHERE username_key = ?", key)) {
+            throw new SQLException("Player has not been recorded: " + username);
+        }
+        String sql = sqlite
+                ? "INSERT INTO player_notes (username_key, note, updated_at) VALUES (?, ?, ?) ON CONFLICT(username_key) DO UPDATE SET note = excluded.note, updated_at = excluded.updated_at"
+                : "INSERT INTO player_notes (username_key, note, updated_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE note = VALUES(note), updated_at = VALUES(updated_at)";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, key);
+            statement.setString(2, note);
+            statement.setLong(3, System.currentTimeMillis());
+            statement.executeUpdate();
+        }
+    }
+
+    public synchronized String getPlayerNote(String username) throws SQLException {
+        String key = username.toLowerCase(Locale.ROOT);
+        try (PreparedStatement statement = connection.prepareStatement(
+                "SELECT note FROM player_notes WHERE username_key = ?")) {
+            statement.setString(1, key);
+            try (ResultSet result = statement.executeQuery()) {
+                return result.next() ? result.getString("note") : null;
+            }
+        }
+    }
+
     public synchronized List<AltMatch> getAltMatches(String username) throws SQLException {
         String key = username.toLowerCase(Locale.ROOT);
         if (!exists("SELECT 1 FROM players WHERE username_key = ?", key)) return null;
@@ -424,6 +468,7 @@ public final class JdbcStorage {
             JOIN player_ips theirs ON mine.ip_address = theirs.ip_address
             JOIN players other ON other.username_key = theirs.username_key
             WHERE mine.username_key = ? AND theirs.username_key <> ?
+              AND NOT EXISTS (SELECT 1 FROM alt_unlinks u WHERE u.username_a = CASE WHEN mine.username_key < theirs.username_key THEN mine.username_key ELSE theirs.username_key END AND u.username_b = CASE WHEN mine.username_key < theirs.username_key THEN theirs.username_key ELSE mine.username_key END)
             ORDER BY other.username, mine.ip_address
             """;
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -448,6 +493,7 @@ public final class JdbcStorage {
             JOIN player_ips theirs ON mine.ip_address = theirs.ip_address
             JOIN players other ON other.username_key = theirs.username_key
             WHERE mine.username_key = ? AND theirs.username_key <> ?
+              AND NOT EXISTS (SELECT 1 FROM alt_unlinks u WHERE u.username_a = CASE WHEN mine.username_key < theirs.username_key THEN mine.username_key ELSE theirs.username_key END AND u.username_b = CASE WHEN mine.username_key < theirs.username_key THEN theirs.username_key ELSE mine.username_key END)
             ORDER BY other.username
             """;
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -457,6 +503,127 @@ public final class JdbcStorage {
             }
         }
         return names;
+    }
+
+
+    /**
+     * Username-to-username unlink hides only that pair in both directions.
+     * It does not delete player_ips, IP intelligence, or login history.
+     * The exclusion is lifted on the next login from a shared recorded IP.
+     * Username-to-IP unlink removes only that one username/IP association.
+     */
+    public synchronized boolean unlinkAssociation(String usernameOrIp, String associatedUsernameOrIp) throws SQLException {
+        String first = usernameOrIp.trim();
+        String second = associatedUsernameOrIp.trim();
+        if (isIpAddress(first) || isIpAddress(second)) {
+            String username = isIpAddress(first) ? second : first;
+            String ip = isIpAddress(first) ? first : second;
+            try (PreparedStatement st = connection.prepareStatement(
+                    "DELETE FROM player_ips WHERE username_key = ? AND ip_address = ?")) {
+                st.setString(1, username.toLowerCase(Locale.ROOT));
+                st.setString(2, ip);
+                return st.executeUpdate() > 0;
+            }
+        }
+
+        String a = first.toLowerCase(Locale.ROOT);
+        String b = second.toLowerCase(Locale.ROOT);
+        if (a.equals(b)) return false;
+        if (!exists("SELECT 1 FROM players WHERE username_key = ?", a)
+                || !exists("SELECT 1 FROM players WHERE username_key = ?", b)) return false;
+        String low = a.compareTo(b) < 0 ? a : b;
+        String high = a.compareTo(b) < 0 ? b : a;
+        boolean oldAutoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try {
+            String sql = sqlite
+                    ? "INSERT INTO alt_unlinks (username_a, username_b, created_at) VALUES (?, ?, ?) ON CONFLICT(username_a, username_b) DO UPDATE SET created_at = excluded.created_at"
+                    : "INSERT INTO alt_unlinks (username_a, username_b, created_at) VALUES (?, ?, ?) ON DUPLICATE KEY UPDATE created_at = VALUES(created_at)";
+            try (PreparedStatement st = connection.prepareStatement(sql)) {
+                st.setString(1, low);
+                st.setString(2, high);
+                st.setLong(3, System.currentTimeMillis());
+                st.executeUpdate();
+            }
+            connection.commit();
+            return true;
+        } catch (SQLException ex) {
+            connection.rollback();
+            throw ex;
+        } finally {
+            connection.setAutoCommit(oldAutoCommit);
+        }
+    }
+
+    /**
+     * Reactivates a deliberately unlinked username pair only after BOTH accounts
+     * have logged in after the unlink timestamp using an IP shared by that pair.
+     * Historical player_ips rows alone must never undo an unlink.
+     */
+    private int clearUnlinksForSharedIp(String usernameKey, String ipAddress) throws SQLException {
+        String sql = """
+            DELETE FROM alt_unlinks
+            WHERE (username_a = ? AND username_b IN (
+                SELECT other.username_key
+                FROM login_history current_login
+                JOIN login_history other ON other.ip_address = current_login.ip_address
+                WHERE current_login.username_key = ?
+                  AND current_login.ip_address = ?
+                  AND current_login.login_time > alt_unlinks.created_at
+                  AND other.login_time > alt_unlinks.created_at
+                  AND other.username_key = alt_unlinks.username_b
+            ))
+            OR (username_b = ? AND username_a IN (
+                SELECT other.username_key
+                FROM login_history current_login
+                JOIN login_history other ON other.ip_address = current_login.ip_address
+                WHERE current_login.username_key = ?
+                  AND current_login.ip_address = ?
+                  AND current_login.login_time > alt_unlinks.created_at
+                  AND other.login_time > alt_unlinks.created_at
+                  AND other.username_key = alt_unlinks.username_a
+            ))
+            """;
+        try (PreparedStatement st = connection.prepareStatement(sql)) {
+            st.setString(1, usernameKey);
+            st.setString(2, usernameKey);
+            st.setString(3, ipAddress);
+            st.setString(4, usernameKey);
+            st.setString(5, usernameKey);
+            st.setString(6, ipAddress);
+            return st.executeUpdate();
+        }
+    }
+
+    public synchronized List<String> getUsernamesFor(String usernameOrIp) throws SQLException {
+        if (isIpAddress(usernameOrIp)) return getAssociatedUsernames(usernameOrIp);
+        PlayerProfile profile = getPlayerProfile(usernameOrIp);
+        return profile == null ? null : profile.associatedUsernames();
+    }
+
+    public synchronized List<IPRecord> getIpsFor(String usernameOrIp) throws SQLException {
+        if (!isIpAddress(usernameOrIp)) {
+            PlayerProfile profile = getPlayerProfile(usernameOrIp);
+            return profile == null ? null : profile.ipRecords();
+        }
+        List<IPRecord> records = new ArrayList<>();
+        String sql = "SELECT ia.ip_address, ia.first_seen, ia.last_seen, " +
+                "COALESCE((SELECT SUM(pi.login_count) FROM player_ips pi WHERE pi.ip_address=ia.ip_address),0) AS login_count, " +
+                "ia.isp, ia.is_vpn, ia.is_tor FROM ip_addresses ia WHERE ia.ip_address = ?";
+        try (PreparedStatement st = connection.prepareStatement(sql)) {
+            st.setString(1, usernameOrIp);
+            try (ResultSet rs = st.executeQuery()) {
+                if (rs.next()) records.add(new IPRecord(rs.getString("ip_address"), rs.getLong("first_seen"),
+                        rs.getLong("last_seen"), rs.getLong("login_count"), "Unknown", "Unknown", "Unknown", "Unknown",
+                        valueOrUnknown(rs.getString("isp")), "Unknown", "Unknown", "Unknown", null, null,
+                        nullableBoolean(rs, "is_vpn"), null, null, nullableBoolean(rs, "is_tor")));
+            }
+        }
+        return records;
+    }
+
+    private boolean isIpAddress(String value) {
+        return value != null && (value.indexOf(':') >= 0 || value.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}"));
     }
 
     private Boolean nullableBoolean(ResultSet result, String column) throws SQLException {

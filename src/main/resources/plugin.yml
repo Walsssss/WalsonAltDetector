@@ -19,7 +19,7 @@ commands:
     aliases: [walonalt]
   alt:
     description: Alt detection and player scanning.
-    usage: /alt <check|scan|satellite|notify> <username> [page]
+    usage: /alt <check|scan|satellite|users|ips> <username|ip> [page] | /alt removeuser <username> <associated username> | /alt removeip <username> <ip> | /alt notify|notifycustom
 
 permissions:
   walsonalt.admin:
@@ -37,6 +37,15 @@ permissions:
   walsonalt.notify:
     default: op
   walsonalt.notify.toggle:
+    default: op
+  walsonalt.remove:
+    default: op
+  walsonalt.putnote:
+    description: Allows staff to add or update player investigation notes.
+    default: op
+  walsonalt.users:
+    default: op
+  walsonalt.ips:
     default: op
   walsonalt.satellite:
     default: op

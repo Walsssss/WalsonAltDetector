@@ -5,6 +5,7 @@ import org.bukkit.OfflinePlayer;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
 import org.bukkit.command.CommandSender;
+import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
 import net.kyori.adventure.text.Component;
@@ -21,18 +22,46 @@ import java.time.Duration;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
+import java.util.ArrayList;
+import java.util.stream.Collectors;
 import java.util.Locale;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
-public final class AltCommand implements CommandExecutor {
+public final class AltCommand implements CommandExecutor, TabCompleter {
     private final WalsonAltDetector plugin;
 
     public AltCommand(WalsonAltDetector plugin) { this.plugin = plugin; }
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length >= 3 && args[0].equalsIgnoreCase("putnote")) {
+            if (!sender.hasPermission("walsonalt.putnote")) {
+                plugin.messages().send(sender, "general.no-permission");
+                return true;
+            }
+            String username = args[1];
+            String note = String.join(" ", java.util.Arrays.copyOfRange(args, 2, args.length)).trim();
+            if (note.isEmpty()) {
+                sender.sendMessage("§cUsage: /alt putnote <username> <note>");
+                return true;
+            }
+            if (note.length() > 500) {
+                sender.sendMessage("§cNotes cannot exceed 500 characters.");
+                return true;
+            }
+            plugin.runDatabaseTask(() -> {
+                try {
+                    plugin.getStorage().setPlayerNote(username, note);
+                    plugin.runSync(() -> sender.sendMessage("§aSaved note for §e" + username + "§a."));
+                } catch (Exception exception) {
+                    reportError(sender, "Could not save player note", exception);
+                }
+            });
+            return true;
+        }
+
         if (args.length == 1 && args[0].equalsIgnoreCase("notify")) {
             if (!(sender instanceof Player player)) {
                 plugin.messages().send(sender, "general.players-only");
@@ -45,6 +74,52 @@ public final class AltCommand implements CommandExecutor {
             boolean enabled = plugin.toggleNotifications(player);
             plugin.messages().send(sender, enabled ? "notifications.toggle-enabled" : "notifications.toggle-disabled");
             return true;
+        }
+
+        if (args.length == 1 && args[0].equalsIgnoreCase("notifycustom")) {
+            if (!(sender instanceof Player player)) { plugin.messages().send(sender, "general.players-only"); return true; }
+            if (!sender.hasPermission("walsonalt.notify.toggle")) { plugin.messages().send(sender, "general.no-permission"); return true; }
+            plugin.openNotificationPreferences(player); return true;
+        }
+        if (args.length == 3 && (args[0].equalsIgnoreCase("removeuser") || args[0].equalsIgnoreCase("removeip"))) {
+            if (!sender.hasPermission("walsonalt.remove")) { plugin.messages().send(sender, "general.no-permission"); return true; }
+            String operation = args[0].toLowerCase(Locale.ROOT);
+            String target = args[1];
+            String association = args[2];
+            boolean targetIsIp = target.contains(":") || target.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}");
+            boolean associationIsIp = association.contains(":") || association.matches("[0-9]{1,3}(\\.[0-9]{1,3}){3}");
+            if (operation.equals("removeuser") && (targetIsIp || associationIsIp)) {
+                sender.sendMessage("§cUsage: /alt removeuser <username> <associated username>"); return true;
+            }
+            if (operation.equals("removeip") && !associationIsIp) {
+                sender.sendMessage("§cUsage: /alt removeip <username> <IP>"); return true;
+            }
+            plugin.runDatabaseTask(() -> { try {
+                boolean removed = plugin.getStorage().unlinkAssociation(target, association);
+                plugin.runSync(() -> sender.sendMessage(removed
+                        ? (operation.equals("removeuser")
+                            ? "§aUnlinked " + association + " from " + target + " in both directions. IP records and login history were preserved."
+                            : "§aRemoved IP " + association + " from " + target + ". Global IP data and login history were preserved.")
+                        : "§cNo matching association was found."));
+            } catch(Exception ex){ reportError(sender,"Association removal failed",ex); }}); return true;
+        }
+        if (args.length == 2 && (args[0].equalsIgnoreCase("users") || args[0].equalsIgnoreCase("ips"))) {
+            String type=args[0].toLowerCase(Locale.ROOT), target=args[1];
+            if (!sender.hasPermission("walsonalt." + type)) { plugin.messages().send(sender,"general.no-permission"); return true; }
+            plugin.runDatabaseTask(() -> { try {
+                if (type.equals("users")) { List<String> names=plugin.getStorage().getUsernamesFor(target);
+                    java.util.Map<String, String> notes = new java.util.LinkedHashMap<>();
+                    if (names != null) for (String name : names) notes.put(name, plugin.getStorage().getPlayerNote(name));
+                    plugin.runSync(() -> {
+                    if(names==null){plugin.messages().send(sender,"general.player-not-found","%player%",target);return;}
+                    sender.sendMessage("§eAssociated usernames for " + target + ":");
+                    if(names.isEmpty()) sender.sendMessage("§7None");
+                    else names.forEach(n -> sender.sendMessage("§f- " + n + ((notes.get(n) == null || notes.get(n).isBlank()) ? "" : " §e[" + notes.get(n) + "]")));
+                    });
+                } else { List<IPRecord> ips=plugin.getStorage().getIpsFor(target); plugin.runSync(() -> {
+                    if(ips==null){plugin.messages().send(sender,"general.player-not-found","%player%",target);return;}
+                    sender.sendMessage("§eRecorded IPs for " + target + ":"); if(ips.isEmpty()) sender.sendMessage("§7None"); else ips.forEach(ip->sender.sendMessage("§f- "+ip.ipAddress()+" §7("+ip.isp()+")")); }); }
+            } catch(Exception ex){reportError(sender,"Alt lookup failed",ex);} }); return true;
         }
 
         if (args.length < 2 || args.length > 3) {
@@ -76,7 +151,10 @@ public final class AltCommand implements CommandExecutor {
                             try {
                                 List<AltMatch> matches = plugin.getStorage().getAltMatches(target);
                                 PlayerProfile profile = plugin.getStorage().getPlayerProfile(target);
-                                plugin.runSync(() -> showCheck(sender, target, matches, profile));
+                                String note = plugin.getStorage().getPlayerNote(target);
+                                java.util.Map<String, String> altNotes = new java.util.LinkedHashMap<>();
+                                for (AltMatch match : matches) altNotes.put(match.username(), plugin.getStorage().getPlayerNote(match.username()));
+                                plugin.runSync(() -> showCheck(sender, target, matches, profile, note, altNotes));
                             } catch (Exception exception) {
                                 reportError(sender, "Alt check failed", exception);
                             }
@@ -108,7 +186,7 @@ public final class AltCommand implements CommandExecutor {
 
     private void sendUsage(CommandSender sender) {
         plugin.messages().send(sender, "general.invalid-usage", "%usage%",
-                "/alt <check|scan|satellite|notify> <username> [page]");
+                "/alt <check|scan|satellite|users|ips> <username|ip> [page] | /alt removeuser <username> <associated username> | /alt removeip <username> <ip> | /alt notify|notifycustom | /alt putnote <username> <note>");
     }
 
     /**
@@ -231,13 +309,15 @@ public final class AltCommand implements CommandExecutor {
         });
     }
 
-    private void showCheck(CommandSender sender, String requested, List<AltMatch> matches, PlayerProfile profile) {
+    private void showCheck(CommandSender sender, String requested, List<AltMatch> matches, PlayerProfile profile,
+                           String note, java.util.Map<String, String> altNotes) {
         if (matches == null || profile == null) {
             plugin.messages().send(sender, "general.player-not-found", "%player%", requested);
             return;
         }
         plugin.messages().send(sender, "alt-check.header");
-        plugin.messages().send(sender, "alt-check.target", "%player%", profile.username());
+        sender.sendMessage(plugin.messages().get("alt-check.target", "%player%", profile.username())
+                + ((note == null || note.isBlank()) ? "" : " §e[" + note + "]"));
         plugin.messages().send(sender, "alt-check.total", "%total%", Integer.toString(matches.size()));
         plugin.messages().send(sender, "alt-check.ip-header", "%total_ips%", Integer.toString(profile.ipRecords().size()));
         if (profile.ipRecords().isEmpty()) {
@@ -249,13 +329,15 @@ public final class AltCommand implements CommandExecutor {
             for (IPRecord record : records) {
                 String age = record.lastUsed() == newest ? "Current" : timeAgo(record.lastUsed());
                 plugin.messages().send(sender, "alt-check.ip-entry",
-                        "%ip%", record.ipAddress(), "%when%", age);
+                        "%ip%", record.ipAddress(), "%when%", age, "%isp%", record.isp());
             }
         }
         plugin.messages().send(sender, "alt-check.associated-header");
         if (matches.isEmpty()) plugin.messages().send(sender, "alt-check.no-results");
         else for (AltMatch match : matches) {
-            plugin.messages().send(sender, "alt-check.username", "%username%", match.username());
+            String altNote = altNotes.get(match.username());
+            sender.sendMessage(plugin.messages().get("alt-check.username", "%username%", match.username())
+                    + ((altNote == null || altNote.isBlank()) ? "" : " §e[" + altNote + "]"));
         }
         plugin.messages().send(sender, "alt-check.footer");
     }
@@ -287,8 +369,6 @@ public final class AltCommand implements CommandExecutor {
                         plugin.messages().get("alt-scan.isp", "%isp%", ip.isp()),
                         plugin.messages().get("alt-scan.organization", "%organization%", ip.organization()),
                         plugin.messages().get("alt-scan.vpn", "%vpn%", yesNoUnknown(ip.vpn())),
-                        plugin.messages().get("alt-scan.proxy", "%proxy%", yesNoUnknown(ip.proxy())),
-                        plugin.messages().get("alt-scan.hosting", "%hosting%", yesNoUnknown(ip.hosting())),
                         plugin.messages().get("alt-scan.tor", "%tor%", yesNoUnknown(ip.tor())),
                         plugin.messages().get("alt-scan.first-used", "%first_used%", formatDate(ip.firstUsed())),
                         plugin.messages().get("alt-scan.last-used", "%last_used%", formatDate(ip.lastUsed())),
@@ -376,6 +456,55 @@ public final class AltCommand implements CommandExecutor {
             plugin.messages().send(sender, "alt-pages.console-next", "%command%",
                     "/alt " + command + " " + target + " " + (page + 1));
         }
+    }
+
+    @Override
+    public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
+        if (args.length == 1) {
+            List<String> roots = new ArrayList<>(List.of("check", "scan", "satellite", "users", "ips", "notify", "notifycustom", "putnote"));
+            if (sender.hasPermission("walsonalt.remove")) { roots.add("removeuser"); roots.add("removeip"); }
+            return roots.stream().distinct()
+                    .filter(value -> value.toLowerCase(Locale.ROOT).startsWith(args[0].toLowerCase(Locale.ROOT)))
+                    .filter(value -> !value.equals("check") || sender.hasPermission("walsonalt.check"))
+                    .filter(value -> !value.equals("scan") || sender.hasPermission("walsonalt.scan"))
+                    .filter(value -> !value.equals("satellite") || sender.hasPermission("walsonalt.satellite"))
+                    .filter(value -> !value.equals("users") || sender.hasPermission("walsonalt.users"))
+                    .filter(value -> !value.equals("ips") || sender.hasPermission("walsonalt.ips"))
+                    .filter(value -> !value.equals("notify") && !value.equals("notifycustom")
+                            || sender.hasPermission("walsonalt.notify.toggle"))
+                    .filter(value -> !value.equals("putnote") || sender.hasPermission("walsonalt.putnote"))
+                    .toList();
+        }
+        if (args.length == 2) {
+            String first = args[0].toLowerCase(Locale.ROOT);
+            if (first.equals("putnote") && sender.hasPermission("walsonalt.putnote")) {
+                return Bukkit.getOnlinePlayers().stream().map(Player::getName)
+                        .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT)))
+                        .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+            }
+            if (first.equals("check") || first.equals("scan") || first.equals("satellite")
+                    || first.equals("users") || first.equals("ips")) {
+                return Bukkit.getOnlinePlayers().stream().map(Player::getName)
+                        .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT)))
+                        .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+            }
+            if ((first.equals("removeuser") || first.equals("removeip")) && sender.hasPermission("walsonalt.remove")) {
+                return Bukkit.getOnlinePlayers().stream().map(Player::getName)
+                        .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(args[1].toLowerCase(Locale.ROOT)))
+                        .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+            }
+        }
+        if (args.length == 3 && args[0].equalsIgnoreCase("removeuser")
+                && sender.hasPermission("walsonalt.remove")) {
+            return Bukkit.getOnlinePlayers().stream().map(Player::getName)
+                    .filter(name -> name.toLowerCase(Locale.ROOT).startsWith(args[2].toLowerCase(Locale.ROOT)))
+                    .sorted(String.CASE_INSENSITIVE_ORDER).toList();
+        }
+        if (args.length == 3 && (args[0].equalsIgnoreCase("scan") || args[0].equalsIgnoreCase("satellite"))) {
+            return List.of("1", "2", "3", "4", "5", "6", "7", "8", "9", "10")
+                    .stream().filter(value -> value.startsWith(args[2])).toList();
+        }
+        return List.of();
     }
 
     private Component legacy(String text) {

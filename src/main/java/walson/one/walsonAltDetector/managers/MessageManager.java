@@ -27,6 +27,17 @@ public final class MessageManager {
         if (!file.exists()) plugin.saveResource("messages.yml", false);
         messages = YamlConfiguration.loadConfiguration(file);
 
+        // Migrate legacy YAML boolean keys ("yes"/"no" parsed as true/false)
+        // back to string message keys before defaults are copied and saved.
+        if (!messages.contains("status.yes") && messages.contains("status.true")) {
+            messages.set("status.yes", messages.getString("status.true", "&aYes"));
+        }
+        if (!messages.contains("status.no") && messages.contains("status.false")) {
+            messages.set("status.no", messages.getString("status.false", "&cNo"));
+        }
+        messages.set("status.true", null);
+        messages.set("status.false", null);
+
         // Add new default message paths to existing files without overwriting
         // any messages that the server owner has already customized.
         try (InputStream input = plugin.getResource("messages.yml")) {

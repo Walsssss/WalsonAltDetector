@@ -36,7 +36,7 @@ geolocation:
     endpoint: "https://ipwho.is/{ip}"
 
   # Alternative: IPWho (api.ipwho.org). Requires a free API key.
-  # IPWho documents VPN and Tor flags on its free plan, but not a proxy flag.
+  # IPWho provides VPN and Tor security indicators.
   ipwho:
     endpoint: "https://api.ipwho.org/ip/{ip}"
 
@@ -48,8 +48,7 @@ geolocation:
 
   detect:
     vpn: true
-    proxy: true
-    hosting: true
+    tor: true
 
 notifications:
   enabled: true
@@ -61,8 +60,10 @@ notifications:
     new-ip: true
     shared-ip: true
     vpn-detected: true
-    proxy-detected: true
-    hosting-detected: true
+    tor-detected: true
+
+# Per-staff event preferences are saved in notification-preferences.yml.
+# These config values are global master switches.
 
 privacy:
   mask-ips-in-notifications: false
