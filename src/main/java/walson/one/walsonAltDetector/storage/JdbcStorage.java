@@ -210,7 +210,7 @@ public final class JdbcStorage {
             upsertPlayerIp(key, ipAddress, timestamp);
             insertLoginHistory(key, username, ipAddress, timestamp);
             int reactivatedLinks = clearUnlinksForSharedIp(key, ipAddress);
-            List<String> associated = getAssociatedUsernames(ipAddress);
+            List<String> associated = getAssociatedUsernames(ipAddress, key);
             if (newUsername) insertDetectionLog("NEW_USERNAME", key, ipAddress, timestamp);
             if (newIp) insertDetectionLog("NEW_IP", key, ipAddress, timestamp);
             if ((newIp || reactivatedLinks > 0) && associated.size() > 1)
@@ -307,6 +307,33 @@ public final class JdbcStorage {
         String sql = "SELECT p.username FROM players p JOIN player_ips pi ON p.username_key = pi.username_key WHERE pi.ip_address = ? ORDER BY p.username";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, ip);
+            try (ResultSet result = statement.executeQuery()) {
+                while (result.next()) usernames.add(result.getString("username"));
+            }
+        }
+        return usernames;
+    }
+
+    private List<String> getAssociatedUsernames(String ip, String currentUsernameKey) throws SQLException {
+        List<String> usernames = new ArrayList<>();
+        String sql = """
+            SELECT p.username
+            FROM players p
+            JOIN player_ips pi ON p.username_key = pi.username_key
+            WHERE pi.ip_address = ?
+              AND NOT EXISTS (
+                  SELECT 1 FROM alt_unlinks u
+                  WHERE u.username_a = CASE WHEN ? < pi.username_key THEN ? ELSE pi.username_key END
+                    AND u.username_b = CASE WHEN ? < pi.username_key THEN pi.username_key ELSE ? END
+              )
+            ORDER BY p.username
+            """;
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, ip);
+            statement.setString(2, currentUsernameKey);
+            statement.setString(3, currentUsernameKey);
+            statement.setString(4, currentUsernameKey);
+            statement.setString(5, currentUsernameKey);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) usernames.add(result.getString("username"));
             }

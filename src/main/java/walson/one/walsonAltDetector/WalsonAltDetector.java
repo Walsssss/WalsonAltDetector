@@ -13,6 +13,7 @@ import walson.one.walsonAltDetector.models.GeoLocation;
 import walson.one.walsonAltDetector.managers.MessageManager;
 import walson.one.walsonAltDetector.models.LoginResult;
 import walson.one.walsonAltDetector.storage.JdbcStorage;
+import walson.one.walsonAltDetector.integrations.discord.DiscordIntegration;
 
 import java.io.File;
 import java.io.InputStream;
@@ -20,7 +21,10 @@ import java.io.InputStreamReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import org.bukkit.configuration.file.YamlConfiguration;
+import org.bukkit.configuration.file.FileConfiguration;
 import java.util.UUID;
+import java.util.List;
+import java.util.Map;
 import java.sql.SQLException;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
@@ -37,6 +41,9 @@ public final class WalsonAltDetector extends JavaPlugin {
     private File notificationPreferencesFile;
     private YamlConfiguration notificationPreferences;
     private NotificationPreferenceListener notificationGui;
+    private DiscordIntegration discordIntegration;
+    private FileConfiguration discordConfig;
+    private FileConfiguration discordMessagesConfig;
 
     @Override
     public void onEnable() {
@@ -47,6 +54,8 @@ public final class WalsonAltDetector extends JavaPlugin {
             return;
         }
         loadConfigDefaults();
+        loadDiscordConfig();
+        loadDiscordMessages();
         messageManager = new MessageManager(this);
         loadNotificationPreferences();
         databaseExecutor = Executors.newSingleThreadExecutor(task -> {
@@ -80,7 +89,28 @@ public final class WalsonAltDetector extends JavaPlugin {
         notificationGui = new NotificationPreferenceListener(this);
         getServer().getPluginManager().registerEvents(notificationGui, this);
 
-        getLogger().info("WalsonAltDetector enabled. Storage: " + activeStorageType);
+        discordIntegration = new DiscordIntegration(this);
+        discordIntegration.start();
+
+        printStartupBanner();
+    }
+
+
+    private void printStartupBanner() {
+        String version = getDescription().getVersion();
+        var console = getServer().getConsoleSender();
+        String border = "§8§m------------------------------------------------------------";
+
+        console.sendMessage(border);
+        console.sendMessage("§d§l                WALSON ALT DETECTOR");
+        console.sendMessage("§7                         Version §f" + version);
+        console.sendMessage(" ");
+        console.sendMessage("§7  Developed by §dWalson");
+        console.sendMessage("§7  §bhttps://github.com/Walsssss");
+        console.sendMessage("§7  Storage: §f" + activeStorageType + "   §8|   §aPlugin enabled");
+        console.sendMessage(" ");
+        console.sendMessage("§8  Copyright © 2026 Walson. All rights reserved.");
+        console.sendMessage(border);
     }
 
     private void loadConfigDefaults() {
@@ -95,6 +125,81 @@ public final class WalsonAltDetector extends JavaPlugin {
             getLogger().warning("Could not update config.yml defaults: " + exception.getMessage());
         }
     }
+
+    private void loadDiscordConfig() {
+        File file = new File(getDataFolder(), "discord.yml");
+        boolean created = !file.exists();
+        if (created) saveResource("discord.yml", false);
+        discordConfig = YamlConfiguration.loadConfiguration(file);
+
+        // Migrate the former shared staff-role list into per-action role lists.
+        List<String> legacyStaffRoles = discordConfig.getStringList("discord.staff-role-ids");
+        if (!legacyStaffRoles.isEmpty()) {
+            for (String action : List.of("ban", "unban", "kick", "note")) {
+                String rolePath = "discord.actions." + action + ".role-ids";
+                if (!discordConfig.contains(rolePath)) discordConfig.set(rolePath, legacyStaffRoles);
+            }
+            discordConfig.set("discord.staff-role-ids", null);
+        }
+
+        // Migrate legacy Discord settings from config.yml once, without overwriting discord.yml.
+        if (created && getConfig().isConfigurationSection("discord")) {
+            var legacySection = getConfig().getConfigurationSection("discord");
+            if (legacySection != null) {
+                for (var entry : legacySection.getValues(true).entrySet()) {
+                    discordConfig.set("discord." + entry.getKey(), entry.getValue());
+                }
+            }
+        }
+
+        try (InputStream input = getResource("discord.yml")) {
+            if (input != null) {
+                YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
+                        new InputStreamReader(input, StandardCharsets.UTF_8));
+                discordConfig.setDefaults(defaults);
+                discordConfig.options().copyDefaults(true);
+                discordConfig.save(file);
+            }
+        } catch (IOException exception) {
+            getLogger().warning("Could not update discord.yml defaults: " + exception.getMessage());
+        }
+
+        if (getConfig().isConfigurationSection("discord")) {
+            getConfig().set("discord", null);
+            saveConfig();
+        }
+    }
+
+
+    private void loadDiscordMessages() {
+        File file = new File(getDataFolder(), "discord-messages.yml");
+        if (!file.exists()) saveResource("discord-messages.yml", false);
+        discordMessagesConfig = YamlConfiguration.loadConfiguration(file);
+        try (InputStream input = getResource("discord-messages.yml")) {
+            if (input != null) {
+                YamlConfiguration defaults = YamlConfiguration.loadConfiguration(
+                        new InputStreamReader(input, StandardCharsets.UTF_8));
+                discordMessagesConfig.setDefaults(defaults);
+                discordMessagesConfig.options().copyDefaults(true);
+                discordMessagesConfig.save(file);
+            }
+        } catch (IOException exception) {
+            getLogger().warning("Could not update discord-messages.yml defaults: " + exception.getMessage());
+        }
+    }
+
+    public String getDiscordMessage(String path, Map<String, String> placeholders) {
+        String value = discordMessagesConfig == null ? null : discordMessagesConfig.getString(path);
+        if (value == null) value = path;
+        if (placeholders != null) {
+            for (var entry : placeholders.entrySet()) {
+                value = value.replace("{" + entry.getKey() + "}", entry.getValue() == null ? "" : entry.getValue());
+            }
+        }
+        return value;
+    }
+
+    public String getDiscordMessage(String path) { return getDiscordMessage(path, java.util.Map.of()); }
 
     private void initializeDatabase() throws SQLException {
         String type = getConfig().getString("storage.type", "SQLITE").toUpperCase(Locale.ROOT);
@@ -133,6 +238,12 @@ public final class WalsonAltDetector extends JavaPlugin {
                     if (snapshot != null && Boolean.TRUE.equals(snapshot.vpn())) {
                         handleVpnJoin(username, ipAddress, snapshot.country(), snapshot.isp());
                     }
+                    if (discordIntegration != null) {
+                        discordIntegration.onLogin(result, snapshot == null ? null : snapshot.isp(),
+                                snapshot == null ? null : snapshot.country(), snapshot == null ? null : snapshot.region(),
+                                snapshot == null ? null : snapshot.city(), snapshot == null ? null : snapshot.vpn(),
+                                snapshot == null ? null : snapshot.tor());
+                    }
                 });
                 scheduleGeolocationLookup(ipAddress);
             } catch (SQLException exception) {
@@ -147,11 +258,12 @@ public final class WalsonAltDetector extends JavaPlugin {
         return profile.ipRecords().stream()
                 .filter(record -> record.ipAddress().equals(ipAddress))
                 .findFirst()
-                .map(record -> new PlayerProfileSnapshot(record.vpn(), record.country(), record.isp()))
+                .map(record -> new PlayerProfileSnapshot(record.vpn(), record.tor(), record.country(),
+                        record.region(), record.city(), record.isp()))
                 .orElse(null);
     }
 
-    private record PlayerProfileSnapshot(Boolean vpn, String country, String isp) { }
+    private record PlayerProfileSnapshot(Boolean vpn, Boolean tor, String country, String region, String city, String isp) { }
 
     private void handleVpnJoin(String username, String ip, String country, String isp) {
         if (!getConfig().getBoolean("notifications.enabled", true)
@@ -251,6 +363,7 @@ public final class WalsonAltDetector extends JavaPlugin {
     }
 
     private void handleGeoDetection(GeoLocation geo) {
+        if (discordIntegration != null) discordIntegration.onGeoDetection(geo);
         if (!getConfig().getBoolean("notifications.enabled", true)) return;
         String ip = geo.ipAddress();
         if (Boolean.TRUE.equals(geo.vpn())
@@ -353,7 +466,12 @@ public final class WalsonAltDetector extends JavaPlugin {
     public void reloadPluginFiles(CommandSender sender) {
         reloadConfig();
         loadConfigDefaults();
+        loadDiscordConfig();
+        loadDiscordMessages();
         messageManager.reload();
+        if (discordIntegration != null) discordIntegration.stop();
+        discordIntegration = new DiscordIntegration(this);
+        discordIntegration.start();
         String configured = getConfig().getString("storage.type", "SQLITE").toUpperCase(Locale.ROOT);
         if (!configured.equals(activeStorageType)) {
             messageManager.send(sender, "reload.storage-restart-required");
@@ -364,6 +482,8 @@ public final class WalsonAltDetector extends JavaPlugin {
 
     public MessageManager messages() { return messageManager; }
     public JdbcStorage getStorage() { return storage; }
+    public FileConfiguration getDiscordConfig() { return discordConfig; }
+    public FileConfiguration getDiscordMessagesConfig() { return discordMessagesConfig; }
 
     private void shutdownExecutor() {
         if (databaseExecutor != null) {
@@ -379,6 +499,7 @@ public final class WalsonAltDetector extends JavaPlugin {
 
     @Override
     public void onDisable() {
+        if (discordIntegration != null) discordIntegration.stop();
         if (geoLocationManager != null) geoLocationManager.shutdown();
         shutdownExecutor();
         if (storage != null) {

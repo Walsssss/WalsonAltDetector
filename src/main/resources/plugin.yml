@@ -11,6 +11,7 @@ libraries:
   - org.xerial:sqlite-jdbc:3.54.1.0
   - com.mysql:mysql-connector-j:26.10.0
   - com.google.code.gson:gson:2.15.0
+  - net.dv8tion:JDA:5.6.1
 
 commands:
   walsonalt:
@@ -19,7 +20,7 @@ commands:
     aliases: [walonalt]
   alt:
     description: Alt detection and player scanning.
-    usage: /alt <check|scan|satellite|users|ips> <username|ip> [page] | /alt removeuser <username> <associated username> | /alt removeip <username> <ip> | /alt notify|notifycustom
+    usage: /alt <check|scan|satellite|users|ips> <username|ip> [page] | /alt <removeuser|removeip> <username> <target> | /alt putnote <username> <note> | /alt <notify|notifycustom>
 
 permissions:
   walsonalt.admin:

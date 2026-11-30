@@ -11,6 +11,8 @@ repositories {
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.+")
     compileOnly("com.google.code.gson:gson:2.15.0")
+    // JDA 5 is supplied at runtime through Paper plugin libraries.
+    compileOnly("net.dv8tion:JDA:5.6.1")
 }
 
 java {
