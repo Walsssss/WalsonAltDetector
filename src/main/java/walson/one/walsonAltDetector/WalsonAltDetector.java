@@ -1,5 +1,8 @@
 package walson.one.walsonAltDetector;
 
+import com.google.gson.JsonArray;
+import com.google.gson.JsonObject;
+
 import org.bukkit.Bukkit;
 import org.bukkit.command.CommandSender;
 import org.bukkit.entity.Player;
@@ -65,6 +68,10 @@ public final class WalsonAltDetector extends JavaPlugin {
         });
         try {
             initializeDatabase();
+            if (getConfig().getBoolean("integration.velocity.enabled", false)
+                    && !"MYSQL".equals(activeStorageType)) {
+                throw new SQLException("Velocity integration requires storage.type: MYSQL on every backend server.");
+            }
         } catch (Exception exception) {
             getLogger().severe("Could not initialize database: " + exception.getMessage());
             getServer().getPluginManager().disablePlugin(this);
@@ -89,8 +96,13 @@ public final class WalsonAltDetector extends JavaPlugin {
         notificationGui = new NotificationPreferenceListener(this);
         getServer().getPluginManager().registerEvents(notificationGui, this);
 
-        discordIntegration = new DiscordIntegration(this);
-        discordIntegration.start();
+        if (getConfig().getBoolean("integration.velocity.enabled", false)) {
+            discordIntegration = null;
+            getLogger().info("Velocity central mode is enabled. Discord notifications and moderation are owned by the proxy.");
+        } else {
+            discordIntegration = new DiscordIntegration(this);
+            discordIntegration.start();
+        }
 
         printStartupBanner();
     }
@@ -233,6 +245,15 @@ public final class WalsonAltDetector extends JavaPlugin {
             try {
                 LoginResult result = storage.recordLogin(username, ipAddress, System.currentTimeMillis());
                 PlayerProfileSnapshot snapshot = getCachedIpSnapshot(username, ipAddress);
+                if (isVelocityCentralMode()) {
+                    // In central mode, wait for the geolocation lookup (or a valid cache hit)
+                    // before inserting the alert. This prevents Velocity from sending an
+                    // initial embed containing placeholder ISP/location values.
+                    scheduleCentralLoginEvents(result, snapshot);
+                } else {
+                    enqueueCentralLoginEvents(result, snapshot);
+                    scheduleGeolocationLookup(ipAddress);
+                }
                 runSync(() -> {
                     handleDetection(result);
                     if (snapshot != null && Boolean.TRUE.equals(snapshot.vpn())) {
@@ -245,7 +266,6 @@ public final class WalsonAltDetector extends JavaPlugin {
                                 snapshot == null ? null : snapshot.tor());
                     }
                 });
-                scheduleGeolocationLookup(ipAddress);
             } catch (SQLException exception) {
                 getLogger().severe("Failed to record login for " + username + ": " + exception.getMessage());
             }
@@ -264,6 +284,136 @@ public final class WalsonAltDetector extends JavaPlugin {
     }
 
     private record PlayerProfileSnapshot(Boolean vpn, Boolean tor, String country, String region, String city, String isp) { }
+
+    /**
+     * Queues central login alerts only after geolocation has completed, unless a
+     * fresh cached result is already available. Player login itself is never blocked.
+     */
+    private void scheduleCentralLoginEvents(LoginResult result, PlayerProfileSnapshot cachedSnapshot) {
+        if (result == null || !isVelocityCentralMode()) return;
+        String ipAddress = result.ipAddress();
+
+        if (geoLocationManager == null || !getConfig().getBoolean("geolocation.enabled", true)) {
+            enqueueCentralLoginEvents(result, cachedSnapshot);
+            return;
+        }
+
+        boolean cacheEnabled = getConfig().getBoolean("geolocation.cache-results", true);
+        long cacheHours = Math.max(1L, getConfig().getLong("geolocation.cache-duration-hours", 168));
+        long cacheMillis = cacheEnabled ? TimeUnit.HOURS.toMillis(cacheHours) : 0L;
+        try {
+            if (!storage.shouldLookupGeo(ipAddress, cacheMillis)) {
+                enqueueCentralLoginEvents(result, cachedSnapshot);
+                return;
+            }
+        } catch (SQLException exception) {
+            getLogger().warning("Could not check geolocation cache for " + ipAddress
+                    + "; queuing the login alert with cached data: " + exception.getMessage());
+            enqueueCentralLoginEvents(result, cachedSnapshot);
+            return;
+        }
+
+        geoLocationManager.lookup(ipAddress).whenComplete((geo, error) -> {
+            runDatabaseTask(() -> {
+                if (error != null || geo == null) {
+                    if (error != null) {
+                        getLogger().warning("Geolocation lookup failed for " + ipAddress
+                                + "; queuing the login alert with cached data: " + error.getMessage());
+                    }
+                    enqueueCentralLoginEvents(result, cachedSnapshot);
+                    return;
+                }
+                try {
+                    storage.updateGeoLocation(geo);
+                    PlayerProfileSnapshot enriched = new PlayerProfileSnapshot(
+                            geo.vpn(), geo.tor(), geo.country(), geo.region(), geo.city(), geo.isp());
+                    enqueueCentralLoginEvents(result, enriched);
+                    runSync(() -> handleGeoDetection(geo));
+                } catch (SQLException exception) {
+                    getLogger().severe("Could not save geolocation for " + ipAddress
+                            + "; queuing the login alert with cached data: " + exception.getMessage());
+                    enqueueCentralLoginEvents(result, cachedSnapshot);
+                }
+            });
+        });
+    }
+
+    private boolean isVelocityCentralMode() {
+        return getConfig().getBoolean("integration.velocity.enabled", false)
+                && "MYSQL".equalsIgnoreCase(activeStorageType);
+    }
+
+    private void enqueueCentralLoginEvents(LoginResult result, PlayerProfileSnapshot snapshot) {
+        if (!isVelocityCentralMode() || result == null) return;
+        List<String> types = new java.util.ArrayList<>();
+        if (result.newUsername()) types.add("new-username");
+        if (result.newIpForUsername()) types.add("new-ip");
+        if (snapshot != null && Boolean.TRUE.equals(snapshot.vpn())) types.add("vpn-detected");
+        if (snapshot != null && Boolean.TRUE.equals(snapshot.tor())) types.add("tor-detected");
+        for (String type : types) {
+            JsonObject payload = new JsonObject();
+            payload.addProperty("eventType", type);
+            payload.addProperty("server", getConfig().getString("integration.velocity.server-id", "unknown"));
+            payload.addProperty("username", result.username());
+            payload.addProperty("ip", result.ipAddress());
+            payload.addProperty("isp", snapshot == null ? "Unknown" : snapshot.isp());
+            payload.addProperty("country", snapshot == null ? "Unknown" : snapshot.country());
+            payload.addProperty("region", snapshot == null ? "Unknown" : snapshot.region());
+            payload.addProperty("city", snapshot == null ? "Unknown" : snapshot.city());
+            if (snapshot == null || snapshot.vpn() == null) payload.add("vpn", com.google.gson.JsonNull.INSTANCE);
+            else payload.addProperty("vpn", snapshot.vpn());
+            if (snapshot == null || snapshot.tor() == null) payload.add("tor", com.google.gson.JsonNull.INSTANCE);
+            else payload.addProperty("tor", snapshot.tor());
+            JsonArray related = new JsonArray();
+            result.associatedUsernames().stream().filter(name -> !name.equalsIgnoreCase(result.username())).forEach(related::add);
+            payload.add("related", related);
+            payload.addProperty("timestamp", result.timestamp());
+            String rawKey = switch (type) {
+                case "new-username" -> type + "|" + result.username().toLowerCase(Locale.ROOT);
+                case "new-ip" -> type + "|" + result.username().toLowerCase(Locale.ROOT) + "|" + result.ipAddress();
+                case "vpn-detected", "tor-detected" -> type + "|" + result.ipAddress();
+                case "shared-ip" -> type + "|" + result.username().toLowerCase(Locale.ROOT) + "|" + result.ipAddress() + "|" + (result.timestamp() / 10_000L);
+                default -> type + "|" + result.username().toLowerCase(Locale.ROOT) + "|" + result.ipAddress() + "|" + result.timestamp();
+            };
+            String eventKey = java.util.UUID.nameUUIDFromBytes(rawKey.getBytes(StandardCharsets.UTF_8)).toString();
+            try {
+                storage.enqueueDiscordEvent(eventKey, type, payload.toString(), result.timestamp());
+            } catch (SQLException exception) {
+                getLogger().warning("Could not queue Velocity Discord event " + type + ": " + exception.getMessage());
+            }
+        }
+    }
+
+    private void enqueueCentralGeoEvents(GeoLocation geo) {
+        if (!isVelocityCentralMode() || geo == null) return;
+        List<String> types = new java.util.ArrayList<>();
+        if (Boolean.TRUE.equals(geo.vpn())) types.add("vpn-detected");
+        if (Boolean.TRUE.equals(geo.tor())) types.add("tor-detected");
+        for (String type : types) {
+            JsonObject payload = new JsonObject();
+            payload.addProperty("eventType", type);
+            payload.addProperty("server", getConfig().getString("integration.velocity.server-id", "unknown"));
+            payload.addProperty("username", "Unknown");
+            payload.addProperty("ip", geo.ipAddress());
+            payload.addProperty("isp", geo.isp());
+            payload.addProperty("country", geo.country());
+            payload.addProperty("region", geo.region());
+            payload.addProperty("city", geo.city());
+            if (geo.vpn() == null) payload.add("vpn", com.google.gson.JsonNull.INSTANCE); else payload.addProperty("vpn", geo.vpn());
+            if (geo.tor() == null) payload.add("tor", com.google.gson.JsonNull.INSTANCE); else payload.addProperty("tor", geo.tor());
+            payload.add("related", new JsonArray());
+            long timestamp = System.currentTimeMillis();
+            payload.addProperty("timestamp", timestamp);
+            // Stable per-IP/type key prevents both backend instances from posting the same geo result.
+            String eventKey = java.util.UUID.nameUUIDFromBytes((type + "|" + geo.ipAddress())
+                    .getBytes(StandardCharsets.UTF_8)).toString();
+            try {
+                storage.enqueueDiscordEvent(eventKey, type, payload.toString(), timestamp);
+            } catch (SQLException exception) {
+                getLogger().warning("Could not queue Velocity geolocation event " + type + ": " + exception.getMessage());
+            }
+        }
+    }
 
     private void handleVpnJoin(String username, String ip, String country, String isp) {
         if (!getConfig().getBoolean("notifications.enabled", true)
@@ -296,6 +446,7 @@ public final class WalsonAltDetector extends JavaPlugin {
             runDatabaseTask(() -> {
                 try {
                     storage.updateGeoLocation(geo);
+                    enqueueCentralGeoEvents(geo);
                     runSync(() -> handleGeoDetection(geo));
                 } catch (SQLException exception) {
                     getLogger().severe("Could not save geolocation for " + ipAddress
@@ -344,6 +495,7 @@ public final class WalsonAltDetector extends JavaPlugin {
                     runDatabaseTask(() -> {
                         try {
                             storage.updateGeoLocation(geo);
+                            enqueueCentralGeoEvents(geo);
                             runSync(() -> handleGeoDetection(geo));
                             completion.complete(null);
                         } catch (SQLException exception) {
@@ -470,8 +622,12 @@ public final class WalsonAltDetector extends JavaPlugin {
         loadDiscordMessages();
         messageManager.reload();
         if (discordIntegration != null) discordIntegration.stop();
-        discordIntegration = new DiscordIntegration(this);
-        discordIntegration.start();
+        if (getConfig().getBoolean("integration.velocity.enabled", false)) {
+            discordIntegration = null;
+        } else {
+            discordIntegration = new DiscordIntegration(this);
+            discordIntegration.start();
+        }
         String configured = getConfig().getString("storage.type", "SQLITE").toUpperCase(Locale.ROOT);
         if (!configured.equals(activeStorageType)) {
             messageManager.send(sender, "reload.storage-restart-required");

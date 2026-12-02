@@ -68,3 +68,10 @@ notifications:
 privacy:
   mask-ips-in-notifications: false
   mask-ips-in-commands: false
+
+# When enabled, Paper writes detection events to the shared MySQL outbox.
+# The Velocity companion owns the Discord bot and network punishments.
+integration:
+  velocity:
+    enabled: false
+    server-id: "lobby"

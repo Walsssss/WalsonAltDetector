@@ -1,4 +1,4 @@
-prefix: "&8[&dWalsonAltDetector&8] &r"
+prefix: "&8[&dWAltD&8] &r"
 
 general:
   no-permission: "%prefix%&cYou don't have permission to use this command."

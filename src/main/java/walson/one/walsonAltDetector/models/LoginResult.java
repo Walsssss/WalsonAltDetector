@@ -7,6 +7,7 @@ public record LoginResult(
         String ipAddress,
         boolean newUsername,
         boolean newIpForUsername,
+        boolean sharedIpDetected,
         List<String> associatedUsernames,
         long timestamp
 ) {

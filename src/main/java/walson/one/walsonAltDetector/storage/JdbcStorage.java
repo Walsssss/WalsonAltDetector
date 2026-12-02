@@ -20,19 +20,24 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * JDBC persistence layer. All calls must be serialized on the plugin's
- * single database executor because this class intentionally owns one connection.
+ * JDBC persistence layer. Calls are serialized by the plugin database executor.
+ * A stale or closed connection is validated and re-opened before each public operation.
  */
 public final class JdbcStorage {
-    private final Connection connection;
+    private Connection connection;
     private final boolean sqlite;
+    private final String jdbcUrl;
+    private final String username;
+    private final String password;
+    private boolean shutdown;
 
     public JdbcStorage(String jdbcUrl, String username, String password, boolean sqlite)
             throws SQLException {
         this.sqlite = sqlite;
-        this.connection = sqlite
-                ? DriverManager.getConnection(jdbcUrl)
-                : DriverManager.getConnection(jdbcUrl, username, password);
+        this.jdbcUrl = jdbcUrl;
+        this.username = username;
+        this.password = password;
+        this.connection = openConnection();
         try {
             initialize();
         } catch (SQLException exception) {
@@ -40,6 +45,48 @@ public final class JdbcStorage {
                 exception.addSuppressed(closeException);
             }
             throw exception;
+        }
+    }
+
+    private Connection openConnection() throws SQLException {
+        if (sqlite) return DriverManager.getConnection(jdbcUrl);
+        try {
+            Class.forName("com.mysql.cj.jdbc.Driver");
+        } catch (ClassNotFoundException exception) {
+            throw new SQLException("MySQL Connector/J driver is unavailable.", exception);
+        }
+        return DriverManager.getConnection(jdbcUrl, username, password);
+    }
+
+    /**
+     * Validates the current JDBC connection and transparently reconnects when
+     * MySQL or SQLite has closed it. Schema initialization is repeated after a
+     * reconnect; CREATE/ALTER helpers are idempotent and preserve existing data.
+     */
+    private void ensureConnection() throws SQLException {
+        if (shutdown) throw new SQLException("Database storage has been shut down.");
+        boolean valid = false;
+        if (connection != null) {
+            try {
+                valid = !connection.isClosed() && connection.isValid(2);
+            } catch (SQLException ignored) {
+                valid = false;
+            }
+        }
+        if (valid) return;
+
+        if (connection != null) {
+            try { connection.close(); } catch (SQLException ignored) { }
+        }
+        connection = openConnection();
+        try {
+            initialize();
+        } catch (SQLException exception) {
+            try { connection.close(); } catch (SQLException closeException) {
+                exception.addSuppressed(closeException);
+            }
+            connection = null;
+            throw new SQLException("Database reconnected, but schema validation failed.", exception);
         }
     }
 
@@ -94,6 +141,59 @@ public final class JdbcStorage {
                     updated_at BIGINT NOT NULL
                 )
                 """);
+            if (sqlite) {
+                statement.execute("""
+                    CREATE TABLE IF NOT EXISTS wad_discord_outbox (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        event_key VARCHAR(191) NOT NULL UNIQUE,
+                        event_type VARCHAR(40) NOT NULL,
+                        payload TEXT NOT NULL,
+                        status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+                        created_at BIGINT NOT NULL,
+                        claimed_at BIGINT,
+                        processed_at BIGINT,
+                        last_error TEXT
+                    )
+                    """);
+                statement.execute("""
+                    CREATE TABLE IF NOT EXISTS wad_network_punishments (
+                        username_key VARCHAR(16) PRIMARY KEY,
+                        username VARCHAR(16) NOT NULL,
+                        reason VARCHAR(500) NOT NULL,
+                        actor VARCHAR(100) NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        expires_at BIGINT,
+                        active BOOLEAN NOT NULL DEFAULT TRUE
+                    )
+                    """);
+            } else {
+                statement.execute("""
+                    CREATE TABLE IF NOT EXISTS wad_discord_outbox (
+                        id BIGINT AUTO_INCREMENT PRIMARY KEY,
+                        event_key VARCHAR(191) NOT NULL UNIQUE,
+                        event_type VARCHAR(40) NOT NULL,
+                        payload LONGTEXT NOT NULL,
+                        status VARCHAR(16) NOT NULL DEFAULT 'PENDING',
+                        created_at BIGINT NOT NULL,
+                        claimed_at BIGINT NULL,
+                        processed_at BIGINT NULL,
+                        last_error TEXT NULL,
+                        INDEX idx_wad_outbox_status (status, created_at)
+                    ) ENGINE=InnoDB
+                    """);
+                statement.execute("""
+                    CREATE TABLE IF NOT EXISTS wad_network_punishments (
+                        username_key VARCHAR(16) PRIMARY KEY,
+                        username VARCHAR(16) NOT NULL,
+                        reason VARCHAR(500) NOT NULL,
+                        actor VARCHAR(100) NOT NULL,
+                        created_at BIGINT NOT NULL,
+                        expires_at BIGINT NULL,
+                        active BOOLEAN NOT NULL DEFAULT TRUE,
+                        INDEX idx_wad_punishments_active (active, expires_at)
+                    ) ENGINE=InnoDB
+                    """);
+            }
             if (sqlite) {
                 statement.execute("""
                     CREATE TABLE IF NOT EXISTS login_history (
@@ -199,6 +299,7 @@ public final class JdbcStorage {
 
     public synchronized LoginResult recordLogin(String username, String ipAddress, long timestamp)
             throws SQLException {
+        ensureConnection();
         String key = username.toLowerCase(Locale.ROOT);
         boolean oldAutoCommit = connection.getAutoCommit();
         connection.setAutoCommit(false);
@@ -216,7 +317,8 @@ public final class JdbcStorage {
             if ((newIp || reactivatedLinks > 0) && associated.size() > 1)
                 insertDetectionLog("SHARED_IP", key, ipAddress, timestamp);
             connection.commit();
-            return new LoginResult(username, ipAddress, newUsername, newIp, associated, timestamp);
+            return new LoginResult(username, ipAddress, newUsername, newIp,
+                    (newIp || reactivatedLinks > 0) && associated.size() > 1, associated, timestamp);
         } catch (SQLException exception) {
             connection.rollback();
             throw exception;
@@ -343,6 +445,7 @@ public final class JdbcStorage {
 
     /** Checks whether a cached geolocation is missing or older than the configured TTL. */
     public synchronized boolean shouldLookupGeo(String ipAddress, long cacheDurationMillis) throws SQLException {
+        ensureConnection();
         String sql = "SELECT geo_updated, country FROM ip_addresses WHERE ip_address = ?";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, ipAddress);
@@ -364,6 +467,7 @@ public final class JdbcStorage {
 
     /** Persists a successful provider response. A null signal remains SQL NULL (unknown). */
     public synchronized void updateGeoLocation(GeoLocation geo) throws SQLException {
+        ensureConnection();
         String sql = """
             UPDATE ip_addresses SET country = ?, country_code = ?, region = ?, city = ?,
                 isp = ?, organization = ?, asn = ?, timezone = ?, latitude = ?, longitude = ?,
@@ -405,6 +509,7 @@ public final class JdbcStorage {
     }
 
     public synchronized PlayerProfile getPlayerProfile(String username) throws SQLException {
+        ensureConnection();
         String key = username.toLowerCase(Locale.ROOT);
         String sql = "SELECT username, first_seen, last_seen, total_logins FROM players WHERE username_key = ?";
         String canonicalName;
@@ -459,6 +564,7 @@ public final class JdbcStorage {
     }
 
     public synchronized void setPlayerNote(String username, String note) throws SQLException {
+        ensureConnection();
         String key = username.toLowerCase(Locale.ROOT);
         if (!exists("SELECT 1 FROM players WHERE username_key = ?", key)) {
             throw new SQLException("Player has not been recorded: " + username);
@@ -475,6 +581,7 @@ public final class JdbcStorage {
     }
 
     public synchronized String getPlayerNote(String username) throws SQLException {
+        ensureConnection();
         String key = username.toLowerCase(Locale.ROOT);
         try (PreparedStatement statement = connection.prepareStatement(
                 "SELECT note FROM player_notes WHERE username_key = ?")) {
@@ -486,6 +593,7 @@ public final class JdbcStorage {
     }
 
     public synchronized List<AltMatch> getAltMatches(String username) throws SQLException {
+        ensureConnection();
         String key = username.toLowerCase(Locale.ROOT);
         if (!exists("SELECT 1 FROM players WHERE username_key = ?", key)) return null;
         Map<String, List<String>> matches = new LinkedHashMap<>();
@@ -540,6 +648,7 @@ public final class JdbcStorage {
      * Username-to-IP unlink removes only that one username/IP association.
      */
     public synchronized boolean unlinkAssociation(String usernameOrIp, String associatedUsernameOrIp) throws SQLException {
+        ensureConnection();
         String first = usernameOrIp.trim();
         String second = associatedUsernameOrIp.trim();
         if (isIpAddress(first) || isIpAddress(second)) {
@@ -623,12 +732,14 @@ public final class JdbcStorage {
     }
 
     public synchronized List<String> getUsernamesFor(String usernameOrIp) throws SQLException {
+        ensureConnection();
         if (isIpAddress(usernameOrIp)) return getAssociatedUsernames(usernameOrIp);
         PlayerProfile profile = getPlayerProfile(usernameOrIp);
         return profile == null ? null : profile.associatedUsernames();
     }
 
     public synchronized List<IPRecord> getIpsFor(String usernameOrIp) throws SQLException {
+        ensureConnection();
         if (!isIpAddress(usernameOrIp)) {
             PlayerProfile profile = getPlayerProfile(usernameOrIp);
             return profile == null ? null : profile.ipRecords();
@@ -662,12 +773,30 @@ public final class JdbcStorage {
         return value == null || value.isBlank() ? "Unknown" : value;
     }
 
+    /** Adds a uniquely keyed event for the central Velocity Discord worker. */
+    public synchronized void enqueueDiscordEvent(String eventKey, String eventType, String payload, long createdAt)
+            throws SQLException {
+        ensureConnection();
+        String sql = sqlite
+                ? "INSERT OR IGNORE INTO wad_discord_outbox (event_key, event_type, payload, status, created_at) VALUES (?, ?, ?, 'PENDING', ?)"
+                : "INSERT IGNORE INTO wad_discord_outbox (event_key, event_type, payload, status, created_at) VALUES (?, ?, ?, 'PENDING', ?)";
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, eventKey);
+            statement.setString(2, eventType);
+            statement.setString(3, payload);
+            statement.setLong(4, createdAt);
+            statement.executeUpdate();
+        }
+    }
+
     public synchronized boolean isConnected() {
+        if (shutdown) return false;
         try { return connection != null && !connection.isClosed() && connection.isValid(2); }
         catch (SQLException exception) { return false; }
     }
 
     public synchronized void close() throws SQLException {
+        shutdown = true;
         if (connection != null && !connection.isClosed()) connection.close();
     }
 }
