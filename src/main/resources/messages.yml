@@ -52,13 +52,13 @@ alt-restricted:
 alt-check:
   header: "&8&m----------&r &dAlt Check &8&m----------"
   target: "&7Target username: &f%player%"
-  total: "&7Associated usernames: &f%total%"
+  total: "&7Shared-IP associations: &f%total%"
   ip-header: "&dRecorded IP history (&f%total_ips%&d):"
   ip-entry: "&8- &f%ip% &7(%when%) &8(&7%isp%&8)"
   no-ips: "&7No recorded IP addresses found."
-  associated-header: "&dAccounts sharing an IP:"
-  username: "&8- &f%username%"
-  no-results: "&aNo other usernames sharing an IP were found."
+  associated-header: "&dAccounts observed on the same public IP:"
+  username: "&8- &f%username% &7(shared IP only; not a confirmed alt)"
+  no-results: "&aNo other accounts sharing a public IP were found."
   footer: "&8&m----------------------------------------"
 
 alt-pages:
@@ -102,7 +102,7 @@ notifications:
   toggle-disabled: "%prefix%&cStaff notifications are now OFF."
   new-username: "&a[WAD] &fNew username detected: &e%username% &7(IP: &f%ip%&7)"
   new-ip: "&a[WAD] &fNew IP detected for &e%username% &7(IP: &f%ip%&7)"
-  shared-ip: "&c[WAD] &fShared IP detected: &e%usernames% &7(IP: &f%ip%&7)"
+  shared-ip: "&c[WAD] &fShared public IP observed: &e%usernames% &7(IP: &f%ip%&7)"
   vpn-detected: "&c[WAD] &fVPN indicator detected for IP &e%ip% &7(%country% / %isp%)"
   tor-detected: "&c[WAD] &fTor indicator detected for IP &e%ip% &7(%country% / %isp%)"
 

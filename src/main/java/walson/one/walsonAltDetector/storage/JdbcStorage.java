@@ -6,6 +6,8 @@ import walson.one.walsonAltDetector.models.IPRecord;
 import walson.one.walsonAltDetector.models.LoginResult;
 import walson.one.walsonAltDetector.models.PlayerProfile;
 
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.sql.Connection;
 import java.sql.DatabaseMetaData;
 import java.sql.DriverManager;
@@ -311,7 +313,11 @@ public final class JdbcStorage {
             upsertPlayerIp(key, ipAddress, timestamp);
             insertLoginHistory(key, username, ipAddress, timestamp);
             int reactivatedLinks = clearUnlinksForSharedIp(key, ipAddress);
-            List<String> associated = getAssociatedUsernames(ipAddress, key);
+            // Private, loopback, link-local and CGNAT addresses can identify a
+            // proxy/LAN/carrier gateway rather than an individual player. Keep
+            // them in login history, but never use them as cross-account evidence.
+            List<String> associated = isPublicRoutableIp(ipAddress)
+                    ? getAssociatedUsernames(ipAddress, key) : List.of();
             if (newUsername) insertDetectionLog("NEW_USERNAME", key, ipAddress, timestamp);
             if (newIp) insertDetectionLog("NEW_IP", key, ipAddress, timestamp);
             if ((newIp || reactivatedLinks > 0) && associated.size() > 1)
@@ -405,6 +411,7 @@ public final class JdbcStorage {
     }
 
     private List<String> getAssociatedUsernames(String ip) throws SQLException {
+        if (!isPublicRoutableIp(ip)) return List.of();
         List<String> usernames = new ArrayList<>();
         String sql = "SELECT p.username FROM players p JOIN player_ips pi ON p.username_key = pi.username_key WHERE pi.ip_address = ? ORDER BY p.username";
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
@@ -417,6 +424,7 @@ public final class JdbcStorage {
     }
 
     private List<String> getAssociatedUsernames(String ip, String currentUsernameKey) throws SQLException {
+        if (!isPublicRoutableIp(ip)) return List.of();
         List<String> usernames = new ArrayList<>();
         String sql = """
             SELECT p.username
@@ -610,8 +618,10 @@ public final class JdbcStorage {
             statement.setString(1, key); statement.setString(2, key);
             try (ResultSet result = statement.executeQuery()) {
                 while (result.next()) {
+                    String sharedIp = result.getString("ip_address");
+                    if (!isPublicRoutableIp(sharedIp)) continue;
                     matches.computeIfAbsent(result.getString("username"), ignored -> new ArrayList<>())
-                            .add(result.getString("ip_address"));
+                            .add(sharedIp);
                 }
             }
         }
@@ -623,7 +633,7 @@ public final class JdbcStorage {
     private List<String> getAssociatedUsernamesForPlayer(String key) throws SQLException {
         List<String> names = new ArrayList<>();
         String sql = """
-            SELECT DISTINCT other.username
+            SELECT DISTINCT other.username, mine.ip_address AS shared_ip
             FROM player_ips mine
             JOIN player_ips theirs ON mine.ip_address = theirs.ip_address
             JOIN players other ON other.username_key = theirs.username_key
@@ -634,11 +644,58 @@ public final class JdbcStorage {
         try (PreparedStatement statement = connection.prepareStatement(sql)) {
             statement.setString(1, key); statement.setString(2, key);
             try (ResultSet result = statement.executeQuery()) {
-                while (result.next()) names.add(result.getString("username"));
+                while (result.next()) {
+                    if (isPublicRoutableIp(result.getString("shared_ip"))) {
+                        String name = result.getString("username");
+                        if (!names.contains(name)) names.add(name);
+                    }
+                }
             }
         }
         return names;
     }
+
+    /**
+     * Returns true only for globally routable client addresses. This deliberately
+     * excludes RFC1918/private, loopback, link-local, CGNAT, documentation,
+     * benchmarking, multicast and reserved ranges. Such addresses remain stored
+     * for diagnostics/history but are not considered cross-account evidence.
+     */
+    private static boolean isPublicRoutableIp(String value) {
+        if (value == null || value.isBlank()) return false;
+        String ip = value.trim();
+        if (!ip.matches("[0-9a-fA-F:.]+")) return false;
+        try {
+            InetAddress address = InetAddress.getByName(ip);
+            if (address.isAnyLocalAddress() || address.isLoopbackAddress()
+                    || address.isLinkLocalAddress() || address.isSiteLocalAddress()
+                    || address.isMulticastAddress()) return false;
+            byte[] b = address.getAddress();
+            if (b.length == 4) {
+                int a=b[0]&255, c=b[1]&255, d=b[2]&255;
+                if (a == 0 || a == 10 || a == 127 || a >= 224) return false;
+                if (a == 100 && c >= 64 && c <= 127) return false; // CGNAT 100.64/10
+                if (a == 169 && c == 254) return false;
+                if (a == 172 && c >= 16 && c <= 31) return false;
+                if (a == 192 && c == 168) return false;
+                if (a == 192 && c == 0 && (d == 0 || d == 2)) return false; // 192.0.0.0/24
+                if (a == 198 && (c == 18 || c == 19)) return false;
+                if (a == 198 && c == 51 && d == 100) return false;
+                if (a == 203 && c == 0 && d == 113) return false;
+                if (a == 255) return false;
+            } else if (b.length == 16) {
+                // IPv6 unique-local fc00::/7 and documentation 2001:db8::/32.
+                int first = b[0] & 255;
+                if ((first & 0xFE) == 0xFC) return false;
+                if ((b[0] & 255) == 0x20 && (b[1] & 255) == 0x01
+                        && (b[2] & 255) == 0x0D && (b[3] & 255) == 0xB8) return false;
+            }
+            return true;
+        } catch (UnknownHostException exception) {
+            return false;
+        }
+    }
+
 
 
     /**
